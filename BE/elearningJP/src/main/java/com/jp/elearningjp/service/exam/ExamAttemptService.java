@@ -19,4 +19,10 @@ public interface ExamAttemptService {
     ExamResultResponse getResult(Long attemptId, Long userId);
     ExamReviewResponse getReview(Long attemptId, Long userId);
     Page<ExamAttemptHistoryResponse> getMyHistory(Long userId, Pageable pageable);
+    /**
+     * Chấm lại mọi lượt đã nộp của đề bằng đúng logic lúc nộp bài: câu hỏi / điểm theo phiên bản từng lượt đã làm,
+     * đáp án theo bản phát hành mới nhất; tính lại điểm thô, điểm quy đổi, điểm từng nhóm, đỗ / trượt.
+     * @return các lượt đã chấm lại
+     */
+    java.util.List<com.jp.elearningjp.entity.exam.ExamAttempt> regradeSubmittedAttempts(Long examId);
 }

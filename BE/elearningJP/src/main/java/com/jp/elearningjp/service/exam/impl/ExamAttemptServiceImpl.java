@@ -50,6 +50,7 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
     private final ExamMapper examMapper;
     private final ExamViewBuilder examViewBuilder;
     private final ExamSnapshotService examSnapshotService;
+    private final ExamPublishedVersionRepository examPublishedVersionRepository;
     private final EntityManager entityManager;
     private final com.jp.elearningjp.service.subscription.SubscriptionService subscriptionService;
 
@@ -262,7 +263,77 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         List<GradeItem> gradeItems = snapshot != null
                 ? snapshotGradeItems(attempt, exam, snapshot)
                 : liveGradeItems(attempt, exam);
+        GradeOutcome outcome = grade(attempt, exam, gradeItems);
 
+        attempt.setStatus(AttemptStatus.SUBMITTED);
+        attempt.setSubmittedAt(Instant.now());
+        attempt.setTimeSpentSeconds(timeSpentSeconds);
+        examAttemptRepository.save(attempt);
+
+        ExamResultResponse result = examMapper.toResultResponse(attempt);
+        result.setTotalScaledMaxScore(outcome.totalScaledMax());
+        result.setOverallPassingScore(outcome.passingThreshold());
+        result.setHasThresholdFailed(outcome.hasThresholdFailed());
+        result.setGroupScores(outcome.groupScores());
+        result.setPublishedVersionNo(versionNos(Collections.singleton(attempt.getPublishedVersionId()))
+                .get(attempt.getPublishedVersionId()));
+        return result;
+    }
+
+    @Override
+    public List<ExamAttempt> regradeSubmittedAttempts(Long examId) {
+        Exam exam = examRepository.findByIdWithSectionsAndScoreGroups(examId)
+                .orElseThrow(() -> new AppException(ErrorCode.EXAM_NOT_FOUND));
+        List<ExamAttempt> attempts = examAttemptRepository.findByExamIdAndDeletedFalse(examId).stream()
+                .filter(a -> a.getStatus() == AttemptStatus.SUBMITTED || a.getStatus() == AttemptStatus.TIMED_OUT)
+                .toList();
+
+        // Đáp án đính chính lấy từ bản phát hành mới nhất (không lấy bản nháp chưa phát hành)
+        Map<Long, Set<Long>> latestKeys = examSnapshotService.find(exam.getPublishedVersionId())
+                .map(s -> s.getSections().stream()
+                        .flatMap(sec -> sec.getQuestions().stream())
+                        .collect(Collectors.toMap(ExamSnapshot.SectionQuestion::getQuestionId,
+                                ExamSnapshot.SectionQuestion::getCorrectOptionIds, (a, b) -> a)))
+                .orElse(Map.of());
+
+        // shortcut: chấm đồng bộ trong 1 request (vài query mỗi lượt), chuyển sang job nền khi đề có > vài nghìn lượt nộp
+        for (ExamAttempt attempt : attempts) {
+            List<GradeItem> items = attempt.getPublishedVersionId() != null
+                    ? withLatestKeys(snapshotGradeItems(attempt, exam, requireSnapshot(attempt)), latestKeys)
+                    : liveGradeItems(attempt, exam);
+
+            List<AttemptGroupScore> oldScores = attemptGroupScoreRepository.findByAttemptIdWithScoreGroup(attempt.getId());
+            oldScores.forEach(AttemptGroupScore::softDelete);
+            attemptGroupScoreRepository.saveAll(oldScores);
+
+            grade(attempt, exam, items);
+            examAttemptRepository.save(attempt);
+        }
+        return attempts;
+    }
+
+    /**
+     * Câu hỏi / điểm giữ đúng phiên bản học viên đã làm; câu còn trong bản phát hành mới nhất thì dùng đáp án mới
+     * (đính chính), câu đã bị bỏ thì giữ đáp án cũ.
+     */
+    private static List<GradeItem> withLatestKeys(List<GradeItem> items, Map<Long, Set<Long>> latestKeys) {
+        return items.stream()
+                .map(i -> latestKeys.containsKey(i.questionId())
+                        ? new GradeItem(i.questionId(), i.skill(), i.sectionGroup(), i.points(), latestKeys.get(i.questionId()))
+                        : i)
+                .toList();
+    }
+
+    /** Kết quả chấm 1 lượt thi — điểm đã ghi vào attempt / student_answers / attempt_group_scores. */
+    private record GradeOutcome(List<AttemptGroupScoreResponse> groupScores, int totalScaledMax,
+                                int passingThreshold, boolean hasThresholdFailed) {
+    }
+
+    /**
+     * Chấm 1 lượt thi theo danh sách câu cần chấm: cập nhật đúng/sai từng câu, tạo điểm từng nhóm, ghi điểm thô /
+     * điểm quy đổi / đỗ-trượt vào attempt (caller lưu attempt). Dùng chung cho nộp bài và chấm lại.
+     */
+    private GradeOutcome grade(ExamAttempt attempt, Exam exam, List<GradeItem> gradeItems) {
         ExamScoreGroup knowledgeGroup = exam.getScoreGroups().stream()
                 .filter(g -> ScoreGroupCode.LANGUAGE_KNOWLEDGE.equals(g.getGroupCode()))
                 .findFirst().orElse(null);
@@ -296,7 +367,7 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
             }
         }
 
-        List<StudentAnswer> studentAnswers = studentAnswerRepository.findByAttemptIdWithDetails(attemptId);
+        List<StudentAnswer> studentAnswers = studentAnswerRepository.findByAttemptIdWithDetails(attempt.getId());
         Map<Long, StudentAnswer> answerMap = studentAnswers.stream()
                 .collect(Collectors.toMap(a -> a.getQuestion().getId(), Function.identity(), (e1, e2) -> e1));
 
@@ -430,20 +501,10 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
             finalPassed = isOverallPassed && !hasThresholdFailed;
         }
 
-        attempt.setStatus(AttemptStatus.SUBMITTED);
-        attempt.setSubmittedAt(Instant.now());
-        attempt.setTimeSpentSeconds(timeSpentSeconds);
         attempt.setTotalRawScore(totalRawScore);
         attempt.setTotalScaledScore(totalScaledScore);
         attempt.setPassed(finalPassed);
-        examAttemptRepository.save(attempt);
-
-        ExamResultResponse result = examMapper.toResultResponse(attempt);
-        result.setTotalScaledMaxScore(targetMaxScaledScore);
-        result.setOverallPassingScore(passingThreshold);
-        result.setHasThresholdFailed(hasThresholdFailed);
-        result.setGroupScores(groupScoreResponses);
-        return result;
+        return new GradeOutcome(groupScoreResponses, targetMaxScaledScore, passingThreshold, hasThresholdFailed);
     }
 
     @Override
@@ -476,6 +537,8 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         }
         result.setHasThresholdFailed(hasThresholdFailed);
         result.setGroupScores(groupScores);
+        result.setPublishedVersionNo(versionNos(Collections.singleton(attempt.getPublishedVersionId()))
+                .get(attempt.getPublishedVersionId()));
         return result;
     }
 
@@ -521,6 +584,7 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
     public Page<ExamAttemptHistoryResponse> getMyHistory(Long userId, Pageable pageable) {
         Page<ExamAttempt> attempts = examAttemptRepository
                 .findByUserIdAndDeletedFalseOrderByStartedAtDesc(userId, pageable);
+        Map<Long, Integer> versionNos = versionNos(attempts.map(ExamAttempt::getPublishedVersionId).getContent());
 
         return attempts.map(a -> {
             var groupScores = attemptGroupScoreRepository.findByAttemptIdWithScoreGroup(a.getId()).stream()
@@ -529,8 +593,19 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
 
             ExamAttemptHistoryResponse hist = examMapper.toAttemptHistoryResponse(a);
             hist.setGroupScores(groupScores);
+            hist.setPublishedVersionNo(versionNos.get(a.getPublishedVersionId()));
             return hist;
         });
+    }
+
+    /** id phiên bản → số phiên bản, 1 query cho cả trang; bỏ qua id null (lượt thi không có snapshot). */
+    private Map<Long, Integer> versionNos(Collection<Long> publishedVersionIds) {
+        List<Long> ids = publishedVersionIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return examPublishedVersionRepository.findVersionNos(ids).stream()
+                .collect(Collectors.toMap(r -> (Long) r[0], r -> (Integer) r[1]));
     }
 
     private ExamAttempt getAuthorizedAttempt(Long attemptId, Long userId) {

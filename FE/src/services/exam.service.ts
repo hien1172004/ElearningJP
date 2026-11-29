@@ -100,7 +100,8 @@ export const examService = {
     return axiosClient.get('/exam-attempts/my-history', { params })
   },
   getMyExamHistory: async (): Promise<ExamAttemptHistory[]> => {
-    const res: any = await axiosClient.get('/exam-attempts/my-history')
+    // shortcut: lấy 200 lượt gần nhất để định trạng thái từng đề, chuyển sang API "lượt mới nhất theo đề" khi học viên thi > 200 lượt
+    const res: any = await axiosClient.get('/exam-attempts/my-history', { params: { size: 200 } })
     const payload = res?.data ?? res
     if (Array.isArray(payload?.content)) return payload.content
     if (Array.isArray(payload?.items)) return payload.items

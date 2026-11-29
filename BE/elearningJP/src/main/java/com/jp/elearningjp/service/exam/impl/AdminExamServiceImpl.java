@@ -54,6 +54,8 @@ public class AdminExamServiceImpl implements AdminExamService {
     private final ExamPublishedVersionRepository examPublishedVersionRepository;
     private final com.jp.elearningjp.service.notification.NotificationService notificationService;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+    private final com.jp.elearningjp.service.exam.ExamAttemptService examAttemptService;
+    private final com.jp.elearningjp.service.exam.ExamLeaderboardCacheService leaderboardCache;
 
     /**
      * Quyền quản lý đề thi: đề gắn với khóa học chỉ ADMIN hoặc giáo viên được giao khóa đó;
@@ -1358,43 +1360,16 @@ public class AdminExamServiceImpl implements AdminExamService {
     @Override
     public int regradeExam(Long examId) {
         requireManageAccess(examId);
-        Exam exam = examRepository.findByIdWithSectionsAndScoreGroups(examId)
+        Exam exam = examRepository.findByIdAndDeletedFalse(examId)
                 .orElseThrow(() -> new AppException(ErrorCode.EXAM_NOT_FOUND));
 
-        var attempts = examAttemptRepository.findByExamIdAndDeletedFalse(examId).stream()
-                .filter(a -> a.getStatus() == AttemptStatus.SUBMITTED || a.getStatus() == AttemptStatus.TIMED_OUT)
-                .collect(Collectors.toList());
-
+        var attempts = examAttemptService.regradeSubmittedAttempts(examId);
         if (attempts.isEmpty()) {
             log.info("ℹ️ Không có bài thi nào đã nộp để chấm lại cho đề thi ID: {}", examId);
             return 0;
         }
-
-        var allSectionQuestions = examSectionQuestionRepository.findByExamIdWithQuestionDetails(examId);
-
-        for (ExamAttempt attempt : attempts) {
-            var studentAnswers = studentAnswerRepository.findByAttemptIdWithDetails(attempt.getId());
-            var answerMap = studentAnswers.stream()
-                    .collect(Collectors.toMap(a -> a.getQuestion().getId(), java.util.function.Function.identity(), (e1, e2) -> e1));
-
-            BigDecimal totalRawScore = BigDecimal.ZERO;
-            for (ExamSectionQuestion sq : allSectionQuestions) {
-                StudentAnswer ans = answerMap.get(sq.getQuestion().getId());
-                if (ans != null && ans.getSelectedOption() != null) {
-                    boolean isCorrect = ans.getSelectedOption().isCorrect();
-                    ans.setCorrect(isCorrect);
-                    BigDecimal points = isCorrect ? sq.getPoints() : BigDecimal.ZERO;
-                    ans.setPointsEarned(points);
-                    totalRawScore = totalRawScore.add(points);
-                }
-            }
-            studentAnswerRepository.saveAll(studentAnswers);
-
-            attempt.setTotalRawScore(totalRawScore);
-            if (exam.getOverallPassingScore() != null) {
-                attempt.setPassed(totalRawScore.compareTo(new BigDecimal(exam.getOverallPassingScore())) >= 0);
-            }
-            examAttemptRepository.save(attempt);
+        if (exam.getJlptLevel() != null) {
+            leaderboardCache.evict(exam.getJlptLevel()); // điểm quy đổi đổi → bảng xếp hạng tính lại ngay
         }
 
         log.info("🎯 Đã chấm lại (re-grade) thành công cho {} lượt thi của đề thi ID: {}", attempts.size(), examId);
