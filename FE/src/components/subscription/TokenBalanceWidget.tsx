@@ -94,8 +94,8 @@ export const TokenBalanceWidget: React.FC = () => {
             isUserProAccount
               ? 'bg-blue-600 w-full'
               : percent > 20
-              ? 'bg-blue-600'
-              : 'bg-rose-500',
+                ? 'bg-blue-600'
+                : 'bg-rose-500',
           )}
           style={{ width: `${percent}%` }}
         />
@@ -115,9 +115,9 @@ export const TokenBalanceWidget: React.FC = () => {
         <Link
           to="/pricing"
           onClick={() => setPopoverOpen(false)}
-          className="mt-3 block text-center py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold text-xs transition shadow-xs"
+          className="mt-3 block text-center py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 !text-white font-bold text-xs transition shadow-xs"
         >
-          👑 Mở khóa PRO không giới hạn Token
+          Mở khóa PRO không giới hạn Token
         </Link>
       )}
     </div>
