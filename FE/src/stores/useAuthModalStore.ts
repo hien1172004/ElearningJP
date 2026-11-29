@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-export type AuthModalMode = 'login' | 'register'
+export type AuthModalMode = 'login' | 'register' | 'forgot'
 
 interface AuthModalState {
   open: boolean
@@ -12,6 +12,7 @@ interface AuthModalState {
   redirectTo: string | null
   openLogin: (redirectTo?: string | null) => void
   openRegister: (redirectTo?: string | null) => void
+  openForgot: () => void
   setMode: (mode: AuthModalMode) => void
   close: () => void
 }
@@ -24,6 +25,7 @@ export const useAuthModalStore = create<AuthModalState>((set) => ({
     set({ open: true, mode: 'login', redirectTo }),
   openRegister: (redirectTo = null) =>
     set({ open: true, mode: 'register', redirectTo }),
+  openForgot: () => set({ open: true, mode: 'forgot', redirectTo: null }),
   setMode: (mode) => set({ mode }),
   close: () => set({ open: false }),
 }))

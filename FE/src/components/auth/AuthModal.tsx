@@ -1,11 +1,15 @@
 import React, { useEffect } from 'react'
 import { toast } from 'sonner'
-import { useNavigate } from 'react-router-dom'
 import { Modal, Tabs, Divider, Form, Input, Button, Checkbox } from 'antd'
-import { Mail, Lock, User, Phone } from 'lucide-react'
+import { Mail, Lock, User, Phone, Send, ArrowLeft } from 'lucide-react'
 import { z } from 'zod'
 import { useAuthModalStore, useAuthStore } from '@/stores'
-import { useGoogleLogin, useLogin, useRegister } from '@/hooks'
+import {
+  useForgotPassword,
+  useGoogleLogin,
+  useLogin,
+  useRegister,
+} from '@/hooks'
 import { GoogleButton } from './GoogleButton'
 import { BrandLogo } from '@/components/common/BrandLogo'
 import { AUTH_EXPIRED_EVENT, type AuthExpiredDetail } from '@/utils/authEvents'
@@ -22,6 +26,11 @@ const loginSchema = z.object({
     .min(5, 'Mật khẩu phải có ít nhất 5 ký tự'),
 })
 type LoginFormValues = z.infer<typeof loginSchema>
+
+const forgotSchema = z.object({
+  email: z.string().min(1, 'Vui lòng nhập email').email('Email không hợp lệ'),
+})
+type ForgotFormValues = z.infer<typeof forgotSchema>
 
 const phoneRegex = /^(0|\+84)(3|5|7|8|9|1[2|6|8|9])\d{8}$/
 
@@ -54,8 +63,6 @@ type RegisterFormValues = z.infer<typeof registerSchema>
 // ============================================================================
 
 export const AuthModal: React.FC = () => {
-  const navigate = useNavigate()
-
   const { open, mode, redirectTo, close, setMode } = useAuthModalStore()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
 
@@ -70,6 +77,7 @@ export const AuthModal: React.FC = () => {
   // Form instances
   const [loginForm] = Form.useForm<LoginFormValues>()
   const [registerForm] = Form.useForm<RegisterFormValues>()
+  const [forgotForm] = Form.useForm<ForgotFormValues>()
   const [remember, setRemember] = React.useState(true)
 
   // Lưu redirectTo vào sessionStorage để hook Google đọc lại khi cần
@@ -99,13 +107,17 @@ export const AuthModal: React.FC = () => {
     if (!open) {
       loginForm.resetFields()
       registerForm.resetFields()
+      forgotForm.resetFields()
     }
-  }, [open, loginForm, registerForm])
+  }, [open, loginForm, registerForm, forgotForm])
 
   const { mutate: loginMutate, isPending: isLoginPending } = useLogin({
     remember,
   })
   const { mutate: registerMutate, isPending: isRegisterPending } = useRegister()
+  const { mutate: forgotMutate, isPending: isForgotPending } = useForgotPassword({
+    navigateOnSuccess: false,
+  })
 
   // ------------------------------------------------------------------
   // Submit handlers
@@ -159,6 +171,23 @@ export const AuthModal: React.FC = () => {
     }
   }
 
+  const onForgot = async () => {
+    try {
+      const values = (await forgotForm.validateFields()) as ForgotFormValues
+      const parsed = forgotSchema.safeParse(values)
+      if (!parsed.success) {
+        toast.error(parsed.error.issues[0].message)
+        return
+      }
+      forgotMutate(parsed.data, {
+        // Gửi xong thì quay lại tab đăng nhập ngay trong modal
+        onSuccess: () => setMode('login'),
+      })
+    } catch {
+      /* validateFields đã hiện lỗi */
+    }
+  }
+
   const handleGoogleLogin = () => {
     // Lưu redirectTo để sau callback quay lại đúng chỗ
     try {
@@ -171,15 +200,12 @@ export const AuthModal: React.FC = () => {
     startGoogleLogin()
   }
 
-  const handleForgotPassword = () => {
-    close()
-    navigate('/forgot-password')
-  }
+  const handleForgotPassword = () => setMode('forgot')
 
   // ------------------------------------------------------------------
   // Render
   // ------------------------------------------------------------------
-  const isPending = isLoginPending || isRegisterPending
+  const isPending = isLoginPending || isRegisterPending || isForgotPending
 
   return (
     <Modal
@@ -205,18 +231,25 @@ export const AuthModal: React.FC = () => {
             <BrandLogo size="md" withLink={false} />
           </div>
           <h2 className="text-base font-semibold text-gray-900">
-            {mode === 'login' ? 'Đăng nhập tài khoản' : 'Tạo tài khoản mới'}
+            {mode === 'login'
+              ? 'Đăng nhập tài khoản'
+              : mode === 'register'
+                ? 'Tạo tài khoản mới'
+                : 'Quên mật khẩu?'}
           </h2>
           <p className="text-xs text-gray-500 mt-1">
             {mode === 'login'
               ? 'Chào mừng bạn quay lại'
-              : 'Bắt đầu hành trình N5 → N1'}
+              : mode === 'register'
+                ? 'Bắt đầu hành trình N5 → N1'
+                : 'Nhập email đã đăng ký, chúng tôi sẽ gửi liên kết để đặt lại mật khẩu an toàn.'}
           </p>
         </div>
 
         {/* ============================================================
             TAB SWITCH
            ============================================================ */}
+        {mode !== 'forgot' && (
         <div className="px-6 sm:px-8 pt-4">
           <Tabs
             activeKey={mode}
@@ -238,22 +271,83 @@ export const AuthModal: React.FC = () => {
             ]}
           />
         </div>
+        )}
 
-        <div className="flex-1 overflow-y-auto px-6 sm:px-8 pb-6">
-            {/* ===== Google button (hiển thị ở cả 2 tab) ===== */}
-            <GoogleButton
-              onClick={handleGoogleLogin}
-              loading={isGoogleLoading}
-              label={
-                mode === 'login'
-                  ? 'Đăng nhập với Google'
-                  : 'Đăng ký với Google'
-              }
-            />
+        <div
+          className={`flex-1 overflow-y-auto px-6 sm:px-8 pb-6 ${mode === 'forgot' ? 'pt-5' : ''}`}
+        >
+            {/* ===== Google button (chỉ ở tab đăng nhập/đăng ký) ===== */}
+            {mode !== 'forgot' && (
+              <>
+                <GoogleButton
+                  onClick={handleGoogleLogin}
+                  loading={isGoogleLoading}
+                  label={
+                    mode === 'login'
+                      ? 'Đăng nhập với Google'
+                      : 'Đăng ký với Google'
+                  }
+                />
 
-            <Divider plain className="!my-4 !text-xs text-gray-400">
-              hoặc {mode === 'login' ? 'đăng nhập' : 'tạo tài khoản'} bằng email
-            </Divider>
+                <Divider plain className="!my-4 !text-xs text-gray-400">
+                  hoặc {mode === 'login' ? 'đăng nhập' : 'tạo tài khoản'} bằng
+                  email
+                </Divider>
+              </>
+            )}
+
+            {/* ============= FORGOT FORM ============= */}
+            {mode === 'forgot' && (
+              <Form
+                form={forgotForm}
+                layout="vertical"
+                onFinish={onForgot}
+                disabled={isForgotPending}
+                initialValues={{ email: '' }}
+              >
+                <Form.Item
+                  label="Email đã đăng ký"
+                  name="email"
+                  rules={[
+                    { required: true, message: 'Vui lòng nhập email' },
+                    { type: 'email', message: 'Email không hợp lệ' },
+                  ]}
+                >
+                  <Input
+                    prefix={<Mail className="w-4 h-4 text-gray-400" />}
+                    placeholder="your-email@example.com"
+                    autoComplete="email"
+                    size="large"
+                  />
+                </Form.Item>
+
+                <Form.Item className="!mb-0">
+                  <Button
+                    type="primary"
+                    size="large"
+                    htmlType="submit"
+                    block
+                    loading={isForgotPending}
+                    icon={<Send className="w-4 h-4" />}
+                    className="!font-semibold"
+                  >
+                    Gửi link đặt lại
+                  </Button>
+                </Form.Item>
+
+                <p className="text-sm text-gray-600 mt-4 flex items-center justify-center gap-1.5">
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Nhớ mật khẩu rồi?{' '}
+                  <button
+                    type="button"
+                    onClick={() => setMode('login')}
+                    className="text-indigo-600 hover:text-indigo-700 font-medium"
+                  >
+                    Đăng nhập ngay
+                  </button>
+                </p>
+              </Form>
+            )}
 
             {/* ============= LOGIN FORM ============= */}
             {mode === 'login' && (
