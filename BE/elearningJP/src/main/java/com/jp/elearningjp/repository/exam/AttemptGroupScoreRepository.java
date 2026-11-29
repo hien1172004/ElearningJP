@@ -15,4 +15,10 @@ public interface AttemptGroupScoreRepository extends JpaRepository<AttemptGroupS
            "JOIN FETCH ags.scoreGroup " +
            "WHERE ags.attempt.id = :attemptId AND ags.deleted = false")
     List<AttemptGroupScore> findByAttemptIdWithScoreGroup(@Param("attemptId") Long attemptId);
+
+    /** Điểm nhóm của nhiều lượt thi trong 1 query (trang lịch sử). */
+    @Query("SELECT ags FROM AttemptGroupScore ags " +
+           "JOIN FETCH ags.scoreGroup " +
+           "WHERE ags.attempt.id IN :attemptIds AND ags.deleted = false")
+    List<AttemptGroupScore> findByAttemptIdsWithScoreGroup(@Param("attemptIds") java.util.Collection<Long> attemptIds);
 }

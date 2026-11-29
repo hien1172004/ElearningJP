@@ -1369,7 +1369,14 @@ public class AdminExamServiceImpl implements AdminExamService {
             return 0;
         }
         if (exam.getJlptLevel() != null) {
-            leaderboardCache.evict(exam.getJlptLevel()); // điểm quy đổi đổi → bảng xếp hạng tính lại ngay
+            // Xoá sau khi commit: xoá sớm thì request xem bảng xếp hạng trong lúc chấm lại sẽ cache lại điểm cũ
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            leaderboardCache.evict(exam.getJlptLevel());
+                        }
+                    });
         }
 
         log.info("🎯 Đã chấm lại (re-grade) thành công cho {} lượt thi của đề thi ID: {}", attempts.size(), examId);

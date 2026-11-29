@@ -4,6 +4,7 @@ import com.jp.elearningjp.dto.request.exam.SaveAnswerRequest;
 import com.jp.elearningjp.dto.request.exam.StartExamRequest;
 import com.jp.elearningjp.dto.request.exam.SubmitExamRequest;
 import com.jp.elearningjp.dto.response.exam.AttemptGroupScoreResponse;
+import com.jp.elearningjp.dto.response.exam.ExamAttemptHistoryResponse;
 import com.jp.elearningjp.dto.response.exam.ExamResultResponse;
 import com.jp.elearningjp.dto.response.exam.ExamTakingResponse;
 import com.jp.elearningjp.dto.response.exam.TakingQuestionResponse;
@@ -52,10 +53,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -251,5 +255,49 @@ class ExamAttemptSnapshotTest {
         assertThat(newScore.getValue().getScaledScore()).isEqualTo(60);
         assertThat(attempt.getStatus()).isEqualTo(AttemptStatus.SUBMITTED); // không đổi trạng thái / thời điểm nộp
         verifyNoInteractions(examSectionQuestionRepository);
+    }
+
+    @Test
+    void submitExam_liveAttemptWithoutSnapshot_noVersionLabel_noCrash() {
+        // Lượt thi không có snapshot (ADMIN / giáo viên thử đề, lượt cũ): trước đây Map.of().get(null) ném NPE
+        ExamAttempt attempt = ExamAttempt.builder().user(student).exam(exam).attemptType(AttemptType.FULL_EXAM)
+                .startedAt(Instant.now()).status(AttemptStatus.IN_PROGRESS).build();
+        attempt.setId(50L);
+        when(examAttemptRepository.findByIdAndDeletedFalse(50L)).thenReturn(Optional.of(attempt));
+        when(examRepository.findByIdWithSectionsAndScoreGroups(9L)).thenReturn(Optional.of(exam));
+        when(examMapper.toAttemptGroupScoreResponse(any())).thenReturn(new AttemptGroupScoreResponse());
+        when(examMapper.toResultResponse(any())).thenReturn(new ExamResultResponse());
+
+        ExamResultResponse result = service.submitExam(50L, 7L, new SubmitExamRequest());
+
+        assertThat(result.getPublishedVersionNo()).isNull();
+        assertThat(attempt.getStatus()).isEqualTo(AttemptStatus.SUBMITTED);
+        verifyNoInteractions(examPublishedVersionRepository);
+    }
+
+    @Test
+    void getMyHistory_loadsGroupScoresInOneQuery_andVersionLabelPerAttempt() {
+        ExamAttempt live = ExamAttempt.builder().user(student).exam(exam).status(AttemptStatus.SUBMITTED).build();
+        live.setId(50L);
+        ExamAttempt pinned = ExamAttempt.builder().user(student).exam(exam).status(AttemptStatus.SUBMITTED)
+                .publishedVersionId(900L).build();
+        pinned.setId(51L);
+        var pageable = PageRequest.of(0, 10);
+        when(examAttemptRepository.findByUserIdAndDeletedFalseOrderByStartedAtDesc(7L, pageable))
+                .thenReturn(new PageImpl<>(List.of(live, pinned), pageable, 2));
+        when(examPublishedVersionRepository.findVersionNos(List.of(900L)))
+                .thenReturn(List.<Object[]>of(new Object[]{900L, 2}));
+        AttemptGroupScore score = AttemptGroupScore.builder().attempt(pinned).scoreGroup(listeningGroup).build();
+        when(attemptGroupScoreRepository.findByAttemptIdsWithScoreGroup(List.of(50L, 51L))).thenReturn(List.of(score));
+        when(examMapper.toAttemptGroupScoreResponse(any())).thenReturn(new AttemptGroupScoreResponse());
+        when(examMapper.toAttemptHistoryResponse(any())).thenAnswer(inv -> new ExamAttemptHistoryResponse());
+
+        List<ExamAttemptHistoryResponse> history = service.getMyHistory(7L, pageable).getContent();
+
+        assertThat(history.get(0).getPublishedVersionNo()).isNull();
+        assertThat(history.get(0).getGroupScores()).isEmpty();
+        assertThat(history.get(1).getPublishedVersionNo()).isEqualTo(2);
+        assertThat(history.get(1).getGroupScores()).hasSize(1);
+        verify(attemptGroupScoreRepository, never()).findByAttemptIdWithScoreGroup(anyLong()); // không còn 1 query mỗi lượt
     }
 }

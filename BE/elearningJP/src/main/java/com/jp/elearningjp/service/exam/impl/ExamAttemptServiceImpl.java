@@ -275,8 +275,7 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         result.setOverallPassingScore(outcome.passingThreshold());
         result.setHasThresholdFailed(outcome.hasThresholdFailed());
         result.setGroupScores(outcome.groupScores());
-        result.setPublishedVersionNo(versionNos(Collections.singleton(attempt.getPublishedVersionId()))
-                .get(attempt.getPublishedVersionId()));
+        result.setPublishedVersionNo(versionNo(attempt.getPublishedVersionId()));
         return result;
     }
 
@@ -537,8 +536,7 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         }
         result.setHasThresholdFailed(hasThresholdFailed);
         result.setGroupScores(groupScores);
-        result.setPublishedVersionNo(versionNos(Collections.singleton(attempt.getPublishedVersionId()))
-                .get(attempt.getPublishedVersionId()));
+        result.setPublishedVersionNo(versionNo(attempt.getPublishedVersionId()));
         return result;
     }
 
@@ -585,24 +583,34 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         Page<ExamAttempt> attempts = examAttemptRepository
                 .findByUserIdAndDeletedFalseOrderByStartedAtDesc(userId, pageable);
         Map<Long, Integer> versionNos = versionNos(attempts.map(ExamAttempt::getPublishedVersionId).getContent());
+        List<Long> attemptIds = attempts.map(ExamAttempt::getId).getContent();
+        Map<Long, List<AttemptGroupScoreResponse>> groupScoresByAttempt = attemptIds.isEmpty()
+                ? Collections.emptyMap()
+                : attemptGroupScoreRepository.findByAttemptIdsWithScoreGroup(attemptIds).stream()
+                        .collect(Collectors.groupingBy(ags -> ags.getAttempt().getId(),
+                                Collectors.mapping(examMapper::toAttemptGroupScoreResponse, Collectors.toList())));
 
         return attempts.map(a -> {
-            var groupScores = attemptGroupScoreRepository.findByAttemptIdWithScoreGroup(a.getId()).stream()
-                    .map(examMapper::toAttemptGroupScoreResponse)
-                    .collect(Collectors.toList());
-
             ExamAttemptHistoryResponse hist = examMapper.toAttemptHistoryResponse(a);
-            hist.setGroupScores(groupScores);
+            hist.setGroupScores(groupScoresByAttempt.getOrDefault(a.getId(), new ArrayList<>()));
             hist.setPublishedVersionNo(versionNos.get(a.getPublishedVersionId()));
             return hist;
         });
     }
 
-    /** id phiên bản → số phiên bản, 1 query cho cả trang; bỏ qua id null (lượt thi không có snapshot). */
+    /** Số phiên bản đề của 1 lượt thi; null = lượt thi không có snapshot. */
+    private Integer versionNo(Long publishedVersionId) {
+        return publishedVersionId == null ? null : versionNos(List.of(publishedVersionId)).get(publishedVersionId);
+    }
+
+    /**
+     * id phiên bản → số phiên bản, 1 query cho cả trang; bỏ qua id null (lượt thi không có snapshot).
+     * Trả map cho phép {@code get(null)} — caller tra bằng id có thể null.
+     */
     private Map<Long, Integer> versionNos(Collection<Long> publishedVersionIds) {
         List<Long> ids = publishedVersionIds.stream().filter(Objects::nonNull).distinct().toList();
         if (ids.isEmpty()) {
-            return Map.of();
+            return Collections.emptyMap(); // không dùng Map.of(): Map.of().get(null) ném NullPointerException
         }
         return examPublishedVersionRepository.findVersionNos(ids).stream()
                 .collect(Collectors.toMap(r -> (Long) r[0], r -> (Integer) r[1]));
