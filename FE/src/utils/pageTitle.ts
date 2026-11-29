@@ -23,7 +23,6 @@ export function getPageTitle(pathname: string): string {
     '/notifications': 'Thông báo | ElearningJP',
     '/login': 'Đăng nhập | ElearningJP',
     '/register': 'Đăng ký tài khoản | ElearningJP',
-    '/forgot-password': 'Quên mật khẩu | ElearningJP',
     '/reset-password': 'Đặt lại mật khẩu | ElearningJP',
 
     // Quản lý (Admin / Teacher)

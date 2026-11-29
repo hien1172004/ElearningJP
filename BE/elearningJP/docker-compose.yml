@@ -78,6 +78,7 @@ services:
       PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID}
       PAYOS_API_KEY: ${PAYOS_API_KEY}
       PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       PAYOS_RETURN_URL: ${PAYOS_RETURN_URL:-http://localhost:5173/pricing}
       PAYOS_CANCEL_URL: ${PAYOS_CANCEL_URL:-http://localhost:5173/pricing}
     depends_on:

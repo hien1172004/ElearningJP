@@ -1,6 +1,7 @@
 ﻿import React from 'react'
 import { toast } from 'sonner'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useAuthModalStore } from '@/stores'
 import { Lock, ShieldCheck, AlertCircle, ArrowLeft } from 'lucide-react'
 import {
   Alert,
@@ -31,6 +32,14 @@ export const ResetPasswordPage: React.FC = () => {
   const [searchParams] = useSearchParams()
   const token = searchParams.get('token')
   const [form] = Form.useForm<ResetFormValues>()
+  const navigate = useNavigate()
+  const openForgot = useAuthModalStore((s) => s.openForgot)
+
+  // AuthModal chỉ mount ở MainLayout → về trang chủ rồi mở modal quên mật khẩu
+  const openForgotModal = () => {
+    openForgot()
+    navigate('/', { replace: true })
+  }
 
   const {
     data: isTokenValid,
@@ -74,12 +83,13 @@ export const ResetPasswordPage: React.FC = () => {
               description={
                 <span>
                   Vui lòng mở lại liên kết trong email.{' '}
-                  <Link
-                    to="/forgot-password"
+                  <button
+                    type="button"
+                    onClick={openForgotModal}
                     className="font-semibold text-indigo-600 hover:underline"
                   >
                     Yêu cầu gửi lại email
-                  </Link>
+                  </button>
                 </span>
               }
             />
@@ -97,12 +107,13 @@ export const ResetPasswordPage: React.FC = () => {
               description={
                 <span>
                   Vui lòng yêu cầu gửi lại email.{' '}
-                  <Link
-                    to="/forgot-password"
+                  <button
+                    type="button"
+                    onClick={openForgotModal}
                     className="font-semibold text-indigo-600 hover:underline"
                   >
                     Yêu cầu email mới
-                  </Link>
+                  </button>
                 </span>
               }
             />

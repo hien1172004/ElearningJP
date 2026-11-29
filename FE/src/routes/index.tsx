@@ -3,7 +3,6 @@ import { createBrowserRouter, Outlet, RouterProvider, Navigate } from 'react-rou
 import { MainLayout } from '@/layouts'
 import {
   HomePage,
-  ForgotPasswordPage,
   ResetPasswordPage,
   DictionaryPage,
   CourseCatalogPage,
@@ -88,7 +87,6 @@ export const router = createBrowserRouter([
   // Auth: /login & /register nay chỉ là "cửa ngõ" mở AuthModal (không còn trang riêng)
   { path: '/login', element: <AuthGatePage mode="login" /> },
   { path: '/register', element: <AuthGatePage mode="register" /> },
-  { path: '/forgot-password', element: <ForgotPasswordPage /> },
   { path: '/reset-password', element: <ResetPasswordPage /> },
   // OAuth callback từ Google — không dùng MainLayout
   { path: '/auth/google/callback', element: <GoogleCallbackPage /> },

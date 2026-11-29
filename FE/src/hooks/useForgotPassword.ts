@@ -5,7 +5,14 @@ import { AxiosError } from 'axios'
 import { authService } from '@/services/auth.service'
 import type { ApiResponse, ForgotPasswordRequest } from '@/types'
 
-export function useForgotPassword() {
+interface UseForgotPasswordOptions {
+  /** false khi dùng trong modal: không điều hướng sang /login sau khi gửi thành công. */
+  navigateOnSuccess?: boolean
+}
+
+export function useForgotPassword({
+  navigateOnSuccess = true,
+}: UseForgotPasswordOptions = {}) {
   const navigate = useNavigate()
 
   return useMutation({
@@ -18,7 +25,9 @@ export function useForgotPassword() {
           res?.message ??
           'Nếu email tồn tại, link đặt lại mật khẩu đã được gửi. Vui lòng kiểm tra hộp thư.',
       })
-      setTimeout(() => navigate('/login'), 1200)
+      if (navigateOnSuccess) {
+        setTimeout(() => navigate('/login'), 1200)
+      }
     },
     onError: (error: AxiosError<ApiResponse<unknown>>) => {
       toast.error('Gửi yêu cầu thất bại', {

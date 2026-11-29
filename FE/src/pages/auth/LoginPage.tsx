@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { AuthFooter } from '@/components/auth'
 import { BrandLogo } from '@/components/common/BrandLogo'
 import { useLogin, useGoogleLogin } from '@/hooks'
+import { useAuthModalStore } from '@/stores'
 
 declare global {
   interface Window {
@@ -225,12 +226,13 @@ export const LoginPage: React.FC = () => {
                 >
                   <span className="text-sm text-gray-600">Ghi nhớ tôi</span>
                 </Checkbox>
-                <Link
-                  to="/forgot-password"
+                <button
+                  type="button"
+                  onClick={() => useAuthModalStore.getState().openForgot()}
                   className="text-sm text-indigo-600 hover:text-indigo-700"
                 >
                   Quên mật khẩu?
-                </Link>
+                </button>
               </div>
 
               <Form.Item className="!mb-0">
