@@ -15,4 +15,8 @@ public interface ExamPublishedVersionRepository extends JpaRepository<ExamPublis
     java.util.Optional<ExamPublishedVersion> findTopByExamIdOrderByVersionNoDesc(Long examId);
 
     java.util.List<ExamPublishedVersion> findByExamIdOrderByVersionNoDesc(Long examId);
+
+    /** [id phiên bản, số phiên bản] — chỉ lấy 2 cột, không tải nội dung JSON của đề. */
+    @Query("SELECT v.id, v.versionNo FROM ExamPublishedVersion v WHERE v.id IN :ids")
+    java.util.List<Object[]> findVersionNos(@Param("ids") java.util.Collection<Long> ids);
 }

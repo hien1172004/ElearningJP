@@ -31,5 +31,7 @@ public class ExamAttemptHistoryResponse {
     Integer totalScaledMaxScore;
     Integer overallPassingScore;
     Boolean passed;
+    /** Số phiên bản đề của lượt thi (v1, v2...); null = lượt thi trên đề trực tiếp, không có snapshot. */
+    Integer publishedVersionNo;
     List<AttemptGroupScoreResponse> groupScores;
 }

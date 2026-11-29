@@ -32,5 +32,7 @@ public class ExamResultResponse {
     Integer overallPassingScore;
     Boolean passed;
     boolean hasThresholdFailed;
+    /** Số phiên bản đề của lượt thi (v1, v2...); null = lượt thi trên đề trực tiếp, không có snapshot. */
+    Integer publishedVersionNo;
     List<AttemptGroupScoreResponse> groupScores;
 }

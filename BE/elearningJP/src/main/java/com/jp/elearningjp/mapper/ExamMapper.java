@@ -69,6 +69,7 @@ public interface ExamMapper {
     @Mapping(target = "groupScores", ignore = true)
     @Mapping(target = "totalScaledMaxScore", source = "exam.totalScaledMaxScore")
     @Mapping(target = "overallPassingScore", source = "exam.overallPassingScore")
+    @Mapping(target = "publishedVersionNo", ignore = true)
     ExamResultResponse toResultResponse(ExamAttempt attempt);
 
     @Mapping(target = "attemptId", source = "id")
@@ -96,5 +97,6 @@ public interface ExamMapper {
     @Mapping(target = "groupScores", ignore = true)
     @Mapping(target = "totalScaledMaxScore", source = "exam.totalScaledMaxScore")
     @Mapping(target = "overallPassingScore", source = "exam.overallPassingScore")
+    @Mapping(target = "publishedVersionNo", ignore = true)
     ExamAttemptHistoryResponse toAttemptHistoryResponse(ExamAttempt attempt);
 }

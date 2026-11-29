@@ -21,6 +21,7 @@ import com.jp.elearningjp.exception.ErrorCode;
 import com.jp.elearningjp.mapper.ExamMapper;
 import com.jp.elearningjp.repository.exam.AttemptGroupScoreRepository;
 import com.jp.elearningjp.repository.exam.ExamAttemptRepository;
+import com.jp.elearningjp.repository.exam.ExamPublishedVersionRepository;
 import com.jp.elearningjp.repository.exam.ExamRepository;
 import com.jp.elearningjp.repository.exam.ExamSectionQuestionRepository;
 import com.jp.elearningjp.repository.exam.ExamSectionRepository;
@@ -76,6 +77,7 @@ class ExamAttemptSnapshotTest {
     @Mock ExamMapper examMapper;
     @Mock ExamViewBuilder examViewBuilder;
     @Mock ExamSnapshotService examSnapshotService;
+    @Mock ExamPublishedVersionRepository examPublishedVersionRepository;
     @Mock EntityManager entityManager;
     @InjectMocks ExamAttemptServiceImpl service;
 
@@ -191,11 +193,63 @@ class ExamAttemptSnapshotTest {
         when(examMapper.toAttemptGroupScoreResponse(any())).thenReturn(new AttemptGroupScoreResponse());
         when(examMapper.toResultResponse(any())).thenReturn(new ExamResultResponse());
 
-        service.submitExam(50L, 7L, new SubmitExamRequest());
+        when(examPublishedVersionRepository.findVersionNos(List.of(900L)))
+                .thenReturn(List.<Object[]>of(new Object[]{900L, 3}));
 
+        ExamResultResponse result = service.submitExam(50L, 7L, new SubmitExamRequest());
+
+        assertThat(result.getPublishedVersionNo()).isEqualTo(3); // nhãn "Đề v3"
         assertThat(answer.isCorrect()).isTrue();
         assertThat(answer.getPointsEarned()).isEqualByComparingTo(BigDecimal.ONE);
         assertThat(attempt.getStatus()).isEqualTo(AttemptStatus.SUBMITTED);
+        verifyNoInteractions(examSectionQuestionRepository);
+    }
+
+    @Test
+    void regrade_usesLatestPublishedKey_recomputesScaledAndGroupScores() {
+        // Lượt thi làm trên v1 (900, đáp án 1000), đã nộp và bị chấm sai; v2 (901) đính chính đáp án thành 1001
+        ExamAttempt attempt = ExamAttempt.builder().user(student).exam(exam).attemptType(AttemptType.FULL_EXAM)
+                .startedAt(Instant.now()).status(AttemptStatus.SUBMITTED).publishedVersionId(900L)
+                .totalRawScore(BigDecimal.ZERO).totalScaledScore(0).passed(false).build();
+        attempt.setId(50L);
+        exam.setOverallPassingScore(30);
+        exam.setPublishedVersionId(901L);
+        ExamSnapshot v2 = ExamSnapshot.builder()
+                .sections(new ArrayList<>(List.of(ExamSnapshot.Section.builder().id(1L).scoreGroupId(2L)
+                        .questions(new ArrayList<>(List.of(ExamSnapshot.SectionQuestion.builder()
+                                .questionId(100L).points(BigDecimal.ONE).skillType(SkillType.LISTENING)
+                                .correctOptionIds(Set.of(1001L)).build())))
+                        .build())))
+                .build();
+        when(examSnapshotService.find(901L)).thenReturn(Optional.of(v2));
+        when(examRepository.findByIdWithSectionsAndScoreGroups(9L)).thenReturn(Optional.of(exam));
+        when(examAttemptRepository.findByExamIdAndDeletedFalse(9L)).thenReturn(List.of(attempt));
+
+        Question question = new Question();
+        question.setId(100L);
+        QuestionOption chosen = QuestionOption.builder().question(question).build();
+        chosen.setId(1001L);
+        StudentAnswer answer = StudentAnswer.builder().attempt(attempt).exam(exam).question(question)
+                .selectedOption(chosen).build();
+        when(studentAnswerRepository.findByAttemptIdWithDetails(50L)).thenReturn(List.of(answer));
+        AttemptGroupScore oldScore = AttemptGroupScore.builder().attempt(attempt).scoreGroup(listeningGroup)
+                .scaledScore(0).build();
+        when(attemptGroupScoreRepository.findByAttemptIdWithScoreGroup(50L)).thenReturn(List.of(oldScore));
+        when(attemptGroupScoreRepository.save(any(AttemptGroupScore.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(examMapper.toAttemptGroupScoreResponse(any())).thenReturn(new AttemptGroupScoreResponse());
+
+        List<ExamAttempt> regraded = service.regradeSubmittedAttempts(9L);
+
+        assertThat(regraded).containsExactly(attempt);
+        assertThat(answer.isCorrect()).isTrue();
+        assertThat(attempt.getTotalRawScore()).isEqualByComparingTo(BigDecimal.ONE);
+        assertThat(attempt.getTotalScaledScore()).isEqualTo(60); // 1/1 câu × thang 60 của nhóm nghe
+        assertThat(attempt.getPassed()).isTrue();
+        assertThat(oldScore.isDeleted()).isTrue(); // điểm nhóm cũ bị thay
+        ArgumentCaptor<AttemptGroupScore> newScore = ArgumentCaptor.forClass(AttemptGroupScore.class);
+        verify(attemptGroupScoreRepository).save(newScore.capture());
+        assertThat(newScore.getValue().getScaledScore()).isEqualTo(60);
+        assertThat(attempt.getStatus()).isEqualTo(AttemptStatus.SUBMITTED); // không đổi trạng thái / thời điểm nộp
         verifyNoInteractions(examSectionQuestionRepository);
     }
 }

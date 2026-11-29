@@ -54,6 +54,15 @@ public class ExamLeaderboardCacheService {
         }
     }
 
+    /** Xoá cache mọi khoảng thời gian của 1 cấp độ (vd: vừa chấm lại điểm). Redis lỗi → bỏ qua (hết hạn sau TTL). */
+    public void evict(JlptLevel level) {
+        try {
+            redis.delete(List.of(key(level, "WEEK"), key(level, "MONTH"), key(level, "ALL")));
+        } catch (Exception e) {
+            log.warn("[ExamLeaderboardCache] xoá cache lỗi (bỏ qua): {}", e.getMessage());
+        }
+    }
+
     private static String key(JlptLevel level, String period) {
         return PREFIX + level + ":" + period;
     }
