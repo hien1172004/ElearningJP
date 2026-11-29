@@ -38,7 +38,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** Khóa sửa khóa học theo phía (V65) trên Redis thật (script Lua so khớp người giữ, TTL). Cần Docker. */
+/** Phiên sửa khóa học theo phía (V65) trên Redis thật (nhiều người cùng sửa, chủ phiên Xong thì đẩy người còn lại, TTL). Cần Docker. */
 @Testcontainers
 class CourseEditLockServiceIT {
 
@@ -106,21 +106,24 @@ class CourseEditLockServiceIT {
     }
 
     @Test
-    void teacherLock_blocksOtherTeacher_butNotAdminSide() {
+    void sameSide_canEditTogether_otherSideSeparate() {
         actAs(TEACHER_X, false);
-        service.acquire(COURSE_ID, false);
+        service.acquire(COURSE_ID);
         assertThat(redis.getExpire(CourseEditLockService.key(DraftKind.TEACHER, COURSE_ID))).isPositive();
         service.requireHeld(COURSE_ID);
 
+        // Giáo viên thứ 2 vào sửa cùng, không bị chặn; chủ phiên vẫn là người vào trước
         actAs(TEACHER_Y, false);
-        assertThatThrownBy(() -> service.requireHeld(COURSE_ID))
-                .isInstanceOf(AppException.class)
-                .hasMessageContaining("Người 5 đang sửa khóa học này");
-        assertRejected(() -> service.acquire(COURSE_ID, false), ErrorCode.COURSE_EDIT_LOCKED_BY_OTHER);
+        assertRejected(() -> service.requireHeld(COURSE_ID), ErrorCode.COURSE_EDIT_SESSION_REQUIRED);
+        service.acquire(COURSE_ID);
+        service.requireHeld(COURSE_ID);
+        assertThat(service.holders(DraftKind.TEACHER, COURSE_ID))
+                .extracting(CourseEditLockService.LockInfo::userId).containsExactly(TEACHER_X, TEACHER_Y);
 
-        // Phía ADMIN có khóa riêng: không bị giáo viên chặn
+        // Phía ADMIN có phiên riêng
         actAs(ADMIN_A, true);
-        service.acquire(COURSE_ID, false);
+        assertRejected(() -> service.requireHeld(COURSE_ID), ErrorCode.COURSE_EDIT_SESSION_REQUIRED);
+        service.acquire(COURSE_ID);
         service.requireHeld(COURSE_ID);
 
         ArgumentCaptor<CourseContentChangedEvent> pushed = ArgumentCaptor.forClass(CourseContentChangedEvent.class);
@@ -137,32 +140,52 @@ class CourseEditLockServiceIT {
     }
 
     @Test
-    void takeover_oldHolderLosesSession_heartbeatAndReleaseOnlyByOwner() {
+    void ownerFinishes_coEditorKickedOut() {
         actAs(ADMIN_A, true);
-        service.acquire(COURSE_ID, false);
+        service.acquire(COURSE_ID);
+        actAs(ADMIN_B, true);
+        service.acquire(COURSE_ID);
+
+        actAs(ADMIN_A, true);
+        service.release(COURSE_ID); // chủ phiên bấm Xong → cả phiên kết thúc
+        assertThat(service.holders(DraftKind.ADMIN, COURSE_ID)).isEmpty();
 
         actAs(ADMIN_B, true);
-        service.acquire(COURSE_ID, true);
-        assertThat(service.read(DraftKind.ADMIN, COURSE_ID)).get()
-                .extracting(CourseEditLockService.LockInfo::userId).isEqualTo(ADMIN_B);
-
-        actAs(ADMIN_A, true);
         assertRejected(() -> service.heartbeat(COURSE_ID), ErrorCode.COURSE_EDIT_SESSION_REQUIRED);
-        assertRejected(() -> service.requireHeld(COURSE_ID), ErrorCode.COURSE_EDIT_LOCKED_BY_OTHER);
-        service.release(COURSE_ID); // không phải người giữ → không xóa
-        assertThat(service.read(DraftKind.ADMIN, COURSE_ID)).isPresent();
+        assertRejected(() -> service.requireHeld(COURSE_ID), ErrorCode.COURSE_EDIT_SESSION_REQUIRED);
+    }
 
+    @Test
+    void coEditorFinishes_onlyLeaves_ownerKeepsEditing() {
+        actAs(ADMIN_A, true);
+        service.acquire(COURSE_ID);
         actAs(ADMIN_B, true);
+        service.acquire(COURSE_ID);
         service.heartbeat(COURSE_ID);
         service.release(COURSE_ID);
-        assertThat(service.read(DraftKind.ADMIN, COURSE_ID)).isEmpty();
+        assertRejected(() -> service.requireHeld(COURSE_ID), ErrorCode.COURSE_EDIT_SESSION_REQUIRED);
+
+        actAs(ADMIN_A, true);
+        service.heartbeat(COURSE_ID);
+        service.requireHeld(COURSE_ID);
+        assertThat(service.holders(DraftKind.ADMIN, COURSE_ID))
+                .extracting(CourseEditLockService.LockInfo::userId).containsExactly(ADMIN_A);
+    }
+
+    @Test
+    void releaseByOutsider_ignored() {
+        actAs(ADMIN_A, true);
+        service.acquire(COURSE_ID);
+        actAs(ADMIN_B, true);
+        service.release(COURSE_ID); // không ở trong phiên → bỏ qua
+        assertThat(service.holders(DraftKind.ADMIN, COURSE_ID)).hasSize(1);
     }
 
     @Test
     void reacquireBySameUser_keepsOriginalSince() {
         actAs(TEACHER_X, false);
-        CourseEditLockService.LockInfo first = service.acquire(COURSE_ID, false);
-        CourseEditLockService.LockInfo again = service.acquire(COURSE_ID, false);
+        CourseEditLockService.LockInfo first = service.acquire(COURSE_ID);
+        CourseEditLockService.LockInfo again = service.acquire(COURSE_ID);
         assertThat(again).isEqualTo(first);
     }
 
@@ -171,22 +194,22 @@ class CourseEditLockServiceIT {
         when(requestRepository.findPendingLessonTitles(COURSE_ID)).thenReturn(java.util.List.of("Bài 2", "Bài 4"));
 
         actAs(ADMIN_A, true);
-        assertThatThrownBy(() -> service.acquire(COURSE_ID, false))
+        assertThatThrownBy(() -> service.acquire(COURSE_ID))
                 .isInstanceOf(AppException.class)
                 .hasMessageContaining("2 bài chờ duyệt (\"Bài 2\", \"Bài 4\")")
                 .extracting(e -> ((AppException) e).getErrorCode()).isEqualTo(ErrorCode.COURSE_EDIT_BLOCKED_BY_PENDING);
-        assertThat(service.read(DraftKind.ADMIN, COURSE_ID)).isEmpty();
+        assertThat(service.holders(DraftKind.ADMIN, COURSE_ID)).isEmpty();
 
         // Giáo viên vẫn sửa được (nháp đã gửi tự khóa theo bài)
         actAs(TEACHER_X, false);
-        service.acquire(COURSE_ID, false);
+        service.acquire(COURSE_ID);
         service.requireHeld(COURSE_ID);
     }
 
     @Test
     void admin_holdingLock_teacherSubmitsMidSession_adminWritesBlocked() {
         actAs(ADMIN_A, true);
-        service.acquire(COURSE_ID, false);
+        service.acquire(COURSE_ID);
         service.requireHeld(COURSE_ID);
 
         when(requestRepository.findPendingLessonTitles(COURSE_ID)).thenReturn(java.util.List.of("Bài 3"));
@@ -201,15 +224,15 @@ class CourseEditLockServiceIT {
     @Test
     void notAssignedTeacher_cannotLock() {
         actAs(OUTSIDER, false);
-        assertRejected(() -> service.acquire(COURSE_ID, false), ErrorCode.FORBIDDEN_COURSE_ACCESS);
+        assertRejected(() -> service.acquire(COURSE_ID), ErrorCode.FORBIDDEN_COURSE_ACCESS);
     }
 
     @Test
     void corruptedValue_ignored() {
         redis.opsForValue().set(CourseEditLockService.key(DraftKind.TEACHER, COURSE_ID), "{rac");
         actAs(TEACHER_X, false);
-        assertThat(service.read(DraftKind.TEACHER, COURSE_ID)).isEmpty();
-        service.acquire(COURSE_ID, true); // ghi đè giá trị hỏng
+        assertThat(service.holders(DraftKind.TEACHER, COURSE_ID)).isEmpty();
+        service.acquire(COURSE_ID); // bỏ giá trị hỏng
         service.requireHeld(COURSE_ID);
     }
 }

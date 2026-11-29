@@ -43,7 +43,7 @@ Trạng thái tách 2 chiều độc lập (như V55, nhưng theo bài):
 - ADMIN sửa vào **nháp chung** của bài (không sửa thẳng bản live). Bấm **"Lưu"** ⇒ đưa nháp lên live ngay (không cần duyệt) và nhả lock. Học viên không bao giờ thấy bản sửa dở.
 - Lock lưu ở Redis, khóa theo bài: `{adminId, tên, từ lúc}`, TTL **5 phút**, FE gửi heartbeat 60 giây/lần khi editor mở.
   - Nhả lock: Lưu, hoặc "Hủy sửa" (phần đã ghi vẫn ở nháp, chưa lên live), hoặc hết TTL.
-  - ADMIN khác: thấy banner, có nút "Tiếp quản" (xác nhận) ⇒ ADMIN cũ ở lần ghi kế tiếp nhận "phiên sửa đã hết / bị tiếp quản".
+  - ~~Tiếp quản~~ (bỏ 2026-11-29): người cùng phía bấm "Sửa khóa học" thì **sửa cùng** (phiên Redis nhiều người, `CourseEditLockService`). Người vào sớm nhất là **chủ phiên**; chủ phiên bấm "Xong" ⇒ cả phiên kết thúc, người sửa cùng bị đẩy ra (FE đóng form đang mở, bỏ phần gõ dở, báo toast; lần ghi kế tiếp nhận 1258). Người khác bấm "Xong" chỉ rời phiên.
   - Redis lỗi ⇒ không cho bắt đầu sửa (không sửa khi không có lock).
 - Khi lock đang được giữ: GV **xem được**, **không lưu, không gửi duyệt** (mã lỗi riêng, không phải xung đột version). Autosave của GV vẫn ghi.
   FE: banner "Admin <tên> đang sửa bài này", tắt nút Lưu / Gửi duyệt. Lock lấy / nhả / tiếp quản đẩy realtime qua `/topic/courses/{id}/content`.

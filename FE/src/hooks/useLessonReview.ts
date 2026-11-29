@@ -183,7 +183,7 @@ export function useSaveLessonToLive(courseId: number) {
       acquireLock?: boolean
     }) => {
       if (!acquireLock) return lessonReviewService.saveToLive(lessonId, majorChange)
-      await lessonReviewService.acquireEditLock(courseId, false)
+      await lessonReviewService.acquireEditLock(courseId)
       try {
         return await lessonReviewService.saveToLive(lessonId, majorChange)
       } finally {

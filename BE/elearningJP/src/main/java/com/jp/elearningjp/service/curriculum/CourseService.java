@@ -388,9 +388,10 @@ public class CourseService {
         Course updated = courseRepository.save(course);
         courseRepository.flush();
         log.info("[COURSE] Updated course id={}", updated.getId());
-        // Thông tin khóa không qua duyệt → học viên đang mở khóa cũng cần tải lại (listener AFTER_COMMIT)
+        // Thông tin khóa không qua duyệt → học viên đang mở khóa cũng cần tải lại, form sửa của ADMIN khác tự đóng
+        // (listener AFTER_COMMIT)
         eventPublisher.publishEvent(new com.jp.elearningjp.shared.event.curriculum.CourseContentChangedEvent(
-                this, updated.getId(), com.jp.elearningjp.shared.event.curriculum.CourseContentChangedEvent.Scope.PUBLISHED,
+                this, updated.getId(), com.jp.elearningjp.shared.event.curriculum.CourseContentChangedEvent.Scope.COURSE_INFO,
                 currentUserService.getCurrentUserId()));
 
         CourseResponse response = courseMapper.toCourseResponse(updated);

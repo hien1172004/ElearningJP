@@ -16,8 +16,13 @@ public class CourseContentChangedEvent extends CurriculumEvent {
          * viên mỗi bên một nháp) → chỉ người soạn cùng phía được nhắc; null = phần dùng chung (cấu trúc khóa, đề thi).
          */
         DRAFT,
-        /** Bản học viên đang học đổi (phiên bản mới, ẩn / hiện khóa, thông tin khóa) → cả học viên. */
+        /** Bản học viên đang học đổi (phiên bản mới, ẩn / hiện khóa) → cả học viên. */
         PUBLISHED,
+        /**
+         * ADMIN vừa lưu thông tin khóa (tiêu đề, mô tả, ảnh, premium; có hiệu lực ngay) → như PUBLISHED, thêm: form sửa
+         * thông tin khóa của người khác đang mở tự đóng và báo.
+         */
+        COURSE_INFO,
         /**
          * Phiên sửa bài của ADMIN vừa bắt đầu / kết thúc / bị tiếp quản → người soạn cập nhật trạng thái khóa sửa
          * (banner "Admin đang sửa"); nội dung không đổi nên không nhắc tải lại.

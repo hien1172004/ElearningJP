@@ -159,9 +159,13 @@ export const TeacherCourseEditorPage: React.FC = () => {
   const reorderLessons = useReorderLessons(id)
 
   const lessons = course?.lessons ?? []
-  // Khóa sửa khóa học của phía mình (V65): phải bấm "Sửa khóa học" mới ghi được; người cùng phía đang sửa → chỉ xem.
-  // Giáo viên còn bị khóa khi cả khóa đang chờ duyệt
-  const editSession = useCourseEditSession(id)
+  // Phiên sửa khóa học của phía mình (V65): phải bấm "Sửa khóa học" mới ghi được; người cùng phía đang sửa → sửa cùng,
+  // chủ phiên bấm "Xong" → bị đẩy ra (đóng form đang mở). Giáo viên còn bị khóa khi cả khóa đang chờ duyệt
+  const editSession = useCourseEditSession(id, () => {
+    setIsLessonModalOpen(false)
+    setEditingLesson(null)
+    setDeleteLessonTarget(null)
+  })
   // ADMIN: còn bài chờ duyệt / cả khóa chờ duyệt → duyệt / từ chối hết trước khi sửa (chặn theo khóa học, BE cũng chặn)
   const { data: reviewStates } = useLessonReviewStates(id, admin)
   const pendingReviews = admin ? countPendingReviews(reviewStates) : 0
@@ -749,7 +753,7 @@ export const TeacherCourseEditorPage: React.FC = () => {
           </div>
         </div>
 
-        <CourseEditLockBanner lock={editSession.lock} pendingReviews={pendingReviews} />
+        <CourseEditLockBanner leader={editSession.leader} mine={editSession.mine} pendingReviews={pendingReviews} />
         {/* Người khác vừa sửa / chốt nội dung → nhắc tải lại (trước đây chỉ biết khi lưu bị 409) */}
         <CourseContentUpdateNotice courseId={id} audience="editor" />
 
@@ -765,7 +769,7 @@ export const TeacherCourseEditorPage: React.FC = () => {
             reviewPending={course.reviewStatus === 'PENDING_REVIEW'}
           />
         </div>
-        <main className="min-w-0">{mainPanel}</main>
+        <main key={editSession.kickCount} className="min-w-0">{mainPanel}</main>
 
         {/* Modals */}
         <CourseFormModal

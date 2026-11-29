@@ -182,10 +182,10 @@ export const TeacherLessonEditorPage: React.FC = () => {
   const currentUser = useAuthStore((s) => s.user)
   const admin = isAdmin(currentUser)
   const { data: reviewState } = useLessonReviewState(courseId, lessonId)
-  // Khóa sửa khóa học của phía mình (V65 — giáo viên / quản trị viên sửa 2 nháp riêng, mỗi phía 1 người sửa)
-  const editSession = useCourseEditSession(courseId)
-  // Khóa đang chờ duyệt cả khóa / bài đã gửi duyệt → giáo viên chỉ xem; người cùng phía đang sửa hoặc chưa bấm
-  // "Sửa khóa học" → chỉ xem
+  // Phiên sửa khóa học của phía mình (V65 — giáo viên / quản trị viên sửa 2 nháp riêng; cùng phía sửa cùng được,
+  // chủ phiên bấm "Xong" → người sửa cùng bị đẩy ra, đóng form đang mở)
+  const editSession = useCourseEditSession(courseId, () => setEditOpen(false))
+  // Khóa đang chờ duyệt cả khóa / bài đã gửi duyệt → giáo viên chỉ xem; chưa bấm "Sửa khóa học" → chỉ xem
   // ADMIN: còn bài chờ duyệt / cả khóa chờ duyệt → duyệt / từ chối hết trước khi sửa (chặn theo khóa học)
   const { data: reviewStates } = useLessonReviewStates(courseId, admin)
   const pendingReviews = admin ? countPendingReviews(reviewStates) : 0
@@ -255,7 +255,7 @@ export const TeacherLessonEditorPage: React.FC = () => {
             <AntdButton size="small" icon={<Pencil className="w-3.5 h-3.5" />} disabled={locked} onClick={() => setEditOpen(true)}>
               Sửa tên bài
             </AntdButton>
-            {/* Sửa khóa học / Tiếp quản / Xong (khóa sửa theo phía, dùng chung với trang khóa học) */}
+            {/* Sửa khóa học / Xong (phiên sửa theo phía, dùng chung với trang khóa học) */}
             <CourseEditSessionControls
               session={editSession}
               disabledReason={editBlockedReason}
@@ -265,7 +265,7 @@ export const TeacherLessonEditorPage: React.FC = () => {
           </div>
         </div>
 
-        <CourseEditLockBanner lock={editSession.lock} pendingReviews={pendingReviews} />
+        <CourseEditLockBanner leader={editSession.leader} mine={editSession.mine} pendingReviews={pendingReviews} />
         {/* Nháp của phía mình: đã cũ → cập nhật bản mới; bỏ nháp; xem nháp cũ */}
         <LessonDraftPanel
           lessonId={lessonId}
@@ -283,7 +283,8 @@ export const TeacherLessonEditorPage: React.FC = () => {
         />
 
 
-        <div className={`${CARD} px-4 pb-4`}>
+        {/* key: bị đẩy ra khỏi phiên sửa → dựng lại vùng soạn, đóng mọi form con đang mở */}
+        <div key={editSession.kickCount} className={`${CARD} px-4 pb-4`}>
           <Tabs
             activeKey={tab}
             onChange={(key) => setSearchParams({ tab: key }, { replace: true })}

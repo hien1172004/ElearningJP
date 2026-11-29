@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import type { AxiosError } from 'axios'
@@ -20,45 +20,58 @@ const errorMessage = (error: unknown, fallback: string) =>
   (error as AxiosError<ApiResponse<unknown>>)?.response?.data?.message ?? fallback
 
 /**
- * Ai đang giữ khóa sửa khóa học của phía mình (V65: giáo viên dùng chung 1 khóa, ADMIN dùng chung 1 khóa; hai phía
- * không chặn nhau). Làm mới mỗi 30 giây: khóa hết hạn (đóng tab, mất mạng) không có tín hiệu realtime.
+ * Ai đang trong phiên sửa khóa học của phía mình (V65: giáo viên dùng chung 1 phiên, ADMIN dùng chung 1 phiên; hai
+ * phía không ảnh hưởng nhau). Nhiều người cùng phía sửa cùng lúc được; {@code leader} = chủ phiên (vào sớm nhất).
+ * Làm mới mỗi 30 giây: hết hạn (đóng tab, mất mạng) không có tín hiệu realtime.
  */
 export function useCourseEditLock(courseId: number) {
   const userId = useAuthStore((s) => s.user?.id)
-  const query = useQuery<CourseEditLock | null>({
+  const query = useQuery<CourseEditLock[]>({
     queryKey: QUERY_KEYS.courseEditLock.detail(courseId),
-    queryFn: async () => (await lessonReviewService.getEditLock(courseId)).data ?? null,
+    queryFn: async () => (await lessonReviewService.getEditLock(courseId)).data ?? [],
     enabled: courseId > 0,
     refetchInterval: 30_000,
     staleTime: 10_000,
   })
-  const lock = query.data ?? null
-  const mine = lock != null && lock.userId === userId
-  const heldByOther = lock != null && lock.userId !== userId
-  return { ...query, lock, mine, heldByOther }
+  const holders = query.data ?? []
+  const leader = holders[0] ?? null
+  const mine = holders.some((h) => h.userId === userId)
+  const others = holders.filter((h) => h.userId !== userId)
+  return { ...query, holders, leader, mine, others }
 }
 
 /**
  * Phiên sửa khóa học của người dùng hiện tại — dùng 1 lần mỗi trang soạn (nút "Sửa khóa học"):
- * - {@code start(takeover)}: bắt đầu sửa / tiếp quản; {@code stop()}: "Xong" (phần đã ghi vẫn ở nháp của phía mình).
- * - Đang giữ khóa: gia hạn mỗi 60 giây; mất khóa (hết hạn / bị tiếp quản) → báo và tải lại trạng thái.
- * - Rời trang soạn khi đang giữ khóa → tự nhả (BE bỏ qua nếu không còn là người giữ).
+ * - {@code start()}: vào sửa (người cùng phía đang sửa thì sửa cùng); {@code stop()}: "Xong" (phần đã ghi vẫn ở nháp
+ *   của phía mình). Chủ phiên bấm "Xong" → cả phiên kết thúc.
+ * - Đang sửa cùng mà chủ phiên bấm "Xong" → bị đẩy ra: báo, gọi {@code onKicked} (trang đóng form đang mở), tăng
+ *   {@code kickCount} (trang dùng làm key để dựng lại vùng soạn, bỏ phần đang gõ dở) và tải lại bản mới nhất.
+ * - Đang sửa: gia hạn mỗi 60 giây; hết hạn → báo và tải lại trạng thái.
+ * - Rời trang soạn khi đang sửa → tự rời phiên (BE bỏ qua nếu không còn trong phiên).
  */
-export function useCourseEditSession(courseId: number) {
+export function useCourseEditSession(courseId: number, onKicked?: () => void) {
   const qc = useQueryClient()
   const lockQuery = useCourseEditLock(courseId)
-  const { mine } = lockQuery
+  const { mine, leader, holders } = lockQuery
+  const [kickCount, setKickCount] = useState(0)
+  const stopping = useRef(false)
+  const prev = useRef<{ mine: boolean; leader: CourseEditLock | null }>({ mine: false, leader: null })
+  const onKickedRef = useRef(onKicked)
+  useEffect(() => {
+    onKickedRef.current = onKicked
+  })
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: QUERY_KEYS.courseEditLock.detail(courseId) })
     void qc.invalidateQueries({ queryKey: QUERY_KEYS.lessonReview.all })
   }
 
   const start = useMutation({
-    mutationFn: (takeover: boolean) => lessonReviewService.acquireEditLock(courseId, takeover),
-    onSuccess: (res, takeover) => {
-      qc.setQueryData(QUERY_KEYS.courseEditLock.detail(courseId), res.data ?? null)
-      toast.success(takeover ? 'Đã tiếp quản việc sửa khóa học' : 'Đã bắt đầu sửa khóa học', {
-        description: 'Người cùng phía tạm thời chỉ xem được khóa học. Bấm "Xong" khi sửa xong.',
+    mutationFn: () => lessonReviewService.acquireEditLock(courseId),
+    onSuccess: () => {
+      toast.success('Đã bắt đầu sửa khóa học', {
+        description: leader
+          ? `Bạn đang sửa cùng ${leader.userName || 'người khác'}. Khi họ bấm "Xong", phiên sửa của bạn cũng kết thúc.`
+          : 'Bấm "Xong" khi sửa xong — người vào sửa cùng sau bạn cũng sẽ kết thúc phiên sửa.',
       })
       invalidate()
     },
@@ -69,16 +82,43 @@ export function useCourseEditSession(courseId: number) {
   })
 
   const stop = useMutation({
-    mutationFn: () => lessonReviewService.releaseEditLock(courseId),
+    mutationFn: () => {
+      stopping.current = true // tự bấm "Xong" → không báo bị đẩy ra
+      return lessonReviewService.releaseEditLock(courseId)
+    },
     onSuccess: () => {
-      qc.setQueryData(QUERY_KEYS.courseEditLock.detail(courseId), null)
+      qc.setQueryData(QUERY_KEYS.courseEditLock.detail(courseId), [])
       toast.success('Đã kết thúc sửa khóa học', {
         description: 'Phần đã sửa vẫn ở bản nháp, chưa lên bản học viên đang học.',
       })
       invalidate()
     },
-    onError: (error) => toast.error('Kết thúc sửa thất bại', { description: errorMessage(error, 'Vui lòng thử lại.') }),
+    onError: (error) => {
+      stopping.current = false
+      toast.error('Kết thúc sửa thất bại', { description: errorMessage(error, 'Vui lòng thử lại.') })
+    },
   })
+
+  // Đang sửa cùng → chủ phiên bấm "Xong" (mình và chủ phiên cũ đều không còn trong phiên) → bị đẩy ra
+  useEffect(() => {
+    const was = prev.current
+    prev.current = { mine, leader }
+    if (!was.mine || mine) return
+    if (stopping.current) {
+      stopping.current = false
+      return
+    }
+    const owner = was.leader
+    if (!owner || owner.userId === useAuthStore.getState().user?.id) return // mình là chủ phiên, hết hạn → heartbeat đã báo
+    if (holders.some((h) => h.userId === owner.userId)) return // chủ phiên còn sửa → mình tự hết hạn
+    toast.warning(`${owner.userName || 'Người khác'} đã sửa xong khóa học`, {
+      description: 'Bạn đã thoát khỏi chế độ sửa, phần đang sửa dở chưa lưu bị bỏ. Bấm "Sửa khóa học" để sửa tiếp trên bản mới nhất.',
+      duration: 10_000,
+    })
+    setKickCount((n) => n + 1)
+    onKickedRef.current?.()
+    void qc.invalidateQueries() // tải lại bản mới nhất (khóa, bài, section, item...)
+  }, [mine, leader, holders, qc])
 
   // Gia hạn khi đang giữ khóa
   useEffect(() => {
@@ -86,7 +126,7 @@ export function useCourseEditSession(courseId: number) {
     const timer = window.setInterval(() => {
       lessonReviewService.heartbeatEditLock(courseId).catch((error) => {
         toast.error('Phiên sửa khóa học đã kết thúc', {
-          description: errorMessage(error, 'Phiên sửa đã hết hạn hoặc bị người khác tiếp quản.'),
+          description: errorMessage(error, 'Phiên sửa đã hết hạn hoặc chủ phiên đã bấm "Xong".'),
         })
         void qc.invalidateQueries({ queryKey: QUERY_KEYS.courseEditLock.detail(courseId) })
       })
@@ -108,13 +148,13 @@ export function useCourseEditSession(courseId: number) {
         window.setTimeout(() => {
           pendingRelease.delete(courseId)
           lessonReviewService.releaseEditLock(courseId).catch(() => undefined) // khóa tự hết hạn nếu lỗi
-          qc.setQueryData(QUERY_KEYS.courseEditLock.detail(courseId), null)
+          qc.setQueryData(QUERY_KEYS.courseEditLock.detail(courseId), [])
         }, RELEASE_DELAY_MS),
       )
     }
   }, [mine, courseId, qc])
 
-  return { ...lockQuery, start, stop }
+  return { ...lockQuery, start, stop, kickCount }
 }
 
 /**

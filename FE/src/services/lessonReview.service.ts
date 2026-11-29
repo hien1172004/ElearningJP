@@ -67,14 +67,14 @@ export const lessonReviewService = {
     return axiosClient.get(`/lessons/${lessonId}/draft/archived`)
   },
 
-  /** Người đang giữ khóa sửa khóa học của phía mình (null = chưa ai). */
-  getEditLock: async (courseId: number): Promise<ApiResponse<CourseEditLock | null>> => {
+  /** Người đang trong phiên sửa khóa học của phía mình, chủ phiên đứng đầu (rỗng = chưa ai). */
+  getEditLock: async (courseId: number): Promise<ApiResponse<CourseEditLock[]>> => {
     return axiosClient.get(`/courses/${courseId}/edit-lock`)
   },
 
-  /** Bắt đầu sửa khóa học (lấy khóa phía mình); takeover = tiếp quản khi người cùng phía đang sửa. */
-  acquireEditLock: async (courseId: number, takeover = false): Promise<ApiResponse<CourseEditLock>> => {
-    return axiosClient.post(`/courses/${courseId}/edit-lock`, undefined, { params: { takeover } })
+  /** Vào phiên sửa khóa học của phía mình (người cùng phía đang sửa thì sửa cùng). */
+  acquireEditLock: async (courseId: number): Promise<ApiResponse<CourseEditLock>> => {
+    return axiosClient.post(`/courses/${courseId}/edit-lock`)
   },
 
   /** Gia hạn khóa sửa (gọi định kỳ khi trang soạn mở). */
