@@ -42,14 +42,12 @@ export const LessonDraftPanel: React.FC<LessonDraftPanelProps> = ({ lessonId, st
     : !editing
       ? 'Bấm "Sửa khóa học" để bắt đầu sửa trước'
       : undefined
-  // Cập nhật bản mới: chưa giữ khóa thì tự bắt đầu sửa — chỉ chặn khi người cùng phía đang sửa / không bắt đầu sửa được
+  // Cập nhật bản mới: chưa trong phiên sửa thì tự bắt đầu sửa — chỉ chặn khi không bắt đầu sửa được
   const rebaseBlocked = submitted
     ? submittedReason
     : editing
       ? undefined
-      : session.heldByOther
-        ? `${session.lock?.userName ?? 'Người khác'} đang sửa khóa học — chờ họ bấm "Xong" hoặc tiếp quản trước`
-        : startBlockedReason ?? undefined
+      : startBlockedReason ?? undefined
   const canDiscard = state.hasUnpublishedChanges && state.inPublishedVersion
   if (!state.outdated && !canDiscard && !state.hasArchivedDraft) return null
 
@@ -66,9 +64,9 @@ export const LessonDraftPanel: React.FC<LessonDraftPanelProps> = ({ lessonId, st
     if (!ok) return
     if (!session.mine) {
       try {
-        await session.start.mutateAsync(false)
+        await session.start.mutateAsync()
       } catch {
-        return // start đã báo lỗi (vd: người khác vừa bắt đầu sửa)
+        return // start đã báo lỗi
       }
     }
     rebase.mutate()

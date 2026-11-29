@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import React, { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { Modal, Form, Input, Select, Switch } from 'antd'
 import { Save, BookPlus, BookOpen, Crown } from 'lucide-react'
@@ -6,6 +6,9 @@ import { z } from 'zod'
 import type { CourseCreateRequest, CourseDetail, CourseUpdateRequest, JlptLevel } from '@/types'
 import { useCreateCourse, useUpdateCourse, useOnConcurrentReload } from '@/hooks'
 import { MediaUploadField } from '@/components/common'
+import { subscribeStomp } from '@/lib/stompSubscriptions'
+import { useAuthStore } from '@/stores/useAuthStore'
+import type { CourseContentChangedMessage } from '@/hooks/useCourseContentUpdates'
 
 const JLPT_LEVELS: JlptLevel[] = ['N5', 'N4', 'N3', 'N2', 'N1']
 
@@ -43,6 +46,26 @@ export const CourseFormModal: React.FC<CourseFormModalProps> = ({
   useOnConcurrentReload(() => {
     if (open && isEdit) onClose()
   })
+
+  // Người khác vừa lưu thông tin khóa này → đóng form (bản đang sửa đã cũ, phần đang gõ bị bỏ) và báo
+  const currentUserId = useAuthStore((s) => s.user?.id)
+  const courseId = course?.id
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onCloseRef.current = onClose
+  })
+  useEffect(() => {
+    if (!open || !courseId) return
+    return subscribeStomp(`/topic/courses/${courseId}/content`, (message) => {
+      const payload = JSON.parse(message.body) as CourseContentChangedMessage
+      if (payload.scope !== 'COURSE_INFO' || payload.actorId === currentUserId) return
+      toast.warning('Người khác vừa lưu thông tin khóa học này', {
+        description: 'Form sửa đã đóng, phần bạn đang sửa chưa được lưu. Mở lại để sửa trên bản mới nhất.',
+        duration: 10_000,
+      })
+      onCloseRef.current()
+    })
+  }, [open, courseId, currentUserId])
 
   useEffect(() => {
     if (open) {

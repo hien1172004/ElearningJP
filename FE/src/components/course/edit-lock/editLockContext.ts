@@ -9,7 +9,6 @@ import type { CourseDetail, LessonReviewState } from '@/types'
  *   giáo viên rút yêu cầu (nháp ADMIN không bị ảnh hưởng).
  * - REVIEWS_PENDING: (ADMIN) khóa học còn bài chờ duyệt / cả khóa chờ duyệt → duyệt / từ chối hết trước khi sửa
  *   (chặn theo khóa học).
- * - LOCKED_BY_OTHER: người cùng phía đang sửa khóa học → chỉ xem (có thể tiếp quản).
  * - NOT_EDITING: chưa bấm "Sửa khóa học" (phải giữ khóa sửa mới ghi được nội dung).
  *
  * Trang soạn khóa / soạn bài bọc nội dung bằng provider này; các nút thêm / sửa / xóa / sắp xếp / import
@@ -19,7 +18,6 @@ export type EditLockReason =
   | 'PENDING_REVIEW'
   | 'LESSON_PENDING_REVIEW'
   | 'REVIEWS_PENDING'
-  | 'LOCKED_BY_OTHER'
   | 'NOT_EDITING'
 
 export const CourseEditLockContext = createContext<EditLockReason | null>(null)
@@ -32,7 +30,6 @@ const HINTS: Record<EditLockReason, string> = {
   PENDING_REVIEW: 'Khóa học đang chờ quản trị viên duyệt — tạm khóa chỉnh sửa',
   LESSON_PENDING_REVIEW: 'Bài học đã gửi duyệt — tạm khóa chỉnh sửa tới khi được duyệt / từ chối hoặc rút yêu cầu',
   REVIEWS_PENDING: 'Khóa học còn bài chờ duyệt — duyệt / từ chối hết trước khi sửa',
-  LOCKED_BY_OTHER: 'Người khác đang sửa khóa học này — bạn chỉ xem được (có thể tiếp quản)',
   NOT_EDITING: 'Bấm "Sửa khóa học" để bắt đầu sửa',
 }
 
@@ -44,7 +41,6 @@ export const useCourseEditLockHint = () => editLockHint(useCourseEditLockReason(
 /** Trạng thái khóa sửa khóa học của phía người dùng hiện tại ({@code useCourseEditLock}). */
 export interface EditSessionState {
   mine: boolean
-  heldByOther: boolean
 }
 
 /** Số bài chờ duyệt của khóa (ADMIN bị chặn sửa khi > 0). */
@@ -52,8 +48,8 @@ export const countPendingReviews = (states: Pick<LessonReviewState, 'reviewStatu
   (states ?? []).filter((s) => s.reviewStatus === 'PENDING_REVIEW').length
 
 /**
- * Trang soạn khóa, theo thứ tự ưu tiên: khóa chờ duyệt cả khóa (giáo viên) → người cùng phía đang sửa → chưa bấm
- * "Sửa khóa học". {@code session} chưa tải → coi như chưa sửa (BE vẫn chặn).
+ * Trang soạn khóa, theo thứ tự ưu tiên: khóa chờ duyệt cả khóa (giáo viên) → chưa bấm "Sửa khóa học" (người cùng
+ * phía đang sửa vẫn vào sửa cùng được). {@code session} chưa tải → coi như chưa sửa (BE vẫn chặn).
  */
 export const courseEditLockReason = (
   course: Pick<CourseDetail, 'reviewStatus'> | null | undefined,
@@ -63,7 +59,6 @@ export const courseEditLockReason = (
 ): EditLockReason | null => {
   if (!admin && course?.reviewStatus === 'PENDING_REVIEW') return 'PENDING_REVIEW'
   if (admin && (pendingReviews > 0 || course?.reviewStatus === 'PENDING_REVIEW')) return 'REVIEWS_PENDING'
-  if (session?.heldByOther) return 'LOCKED_BY_OTHER'
   if (!session?.mine) return 'NOT_EDITING'
   return null
 }

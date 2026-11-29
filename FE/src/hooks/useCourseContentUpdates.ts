@@ -6,15 +6,16 @@ import { QUERY_KEYS } from '@/lib/queryKeys'
 import { isAdmin } from '@/utils/roles'
 
 /** Khớp {@code CourseContentPublisher.ContentChangedMessage} ở BE. */
-interface CourseContentChangedMessage {
+export interface CourseContentChangedMessage {
   courseId: number
   /**
    * DRAFT: bản đang soạn đổi (kèm draftKind = phía nháp bị đổi; null = phần dùng chung như cấu trúc khóa);
    * PUBLISHED: bản học viên đang học đổi;
+   * COURSE_INFO: ADMIN vừa lưu thông tin khóa (như PUBLISHED; form sửa thông tin khóa của người khác tự đóng);
    * LOCK: khóa sửa khóa học (theo phía, V65) bắt đầu / kết thúc / bị tiếp quản (nội dung không đổi);
    * REVIEW: chỉ trạng thái duyệt đổi (gửi / rút / từ chối / bỏ nháp) — nội dung người xem không đổi.
    */
-  scope: 'DRAFT' | 'PUBLISHED' | 'LOCK' | 'REVIEW'
+  scope: 'DRAFT' | 'PUBLISHED' | 'COURSE_INFO' | 'LOCK' | 'REVIEW'
   actorId?: number | null
   draftKind?: 'ADMIN' | 'TEACHER' | null
 }
@@ -47,7 +48,7 @@ export function useCourseContentUpdates(courseId: number | undefined, audience: 
         return
       }
       if (payload.actorId != null && payload.actorId === currentUserId) return
-      if (audience === 'learner' && payload.scope !== 'PUBLISHED') return
+      if (audience === 'learner' && payload.scope !== 'PUBLISHED' && payload.scope !== 'COURSE_INFO') return
       // Chỉ trạng thái duyệt đổi, hoặc nháp của phía kia đổi (mình không đọc nháp đó): tự làm mới nhãn trạng thái /
       // nút Duyệt, Gửi duyệt... — không nhắc tải lại nội dung
       const otherSideDraft = payload.scope === 'DRAFT' && payload.draftKind != null && payload.draftKind !== mySide
