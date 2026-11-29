@@ -140,6 +140,8 @@ export interface ExamResult {
   overallPassingScore: number
   passed: boolean
   hasThresholdFailed: boolean
+  /** Số phiên bản đề của lượt thi (v1, v2...); null = không có snapshot. */
+  publishedVersionNo?: number | null
   groupScores: AttemptGroupScore[]
 }
 
@@ -187,6 +189,8 @@ export interface ExamAttemptHistory {
   totalScaledMaxScore: number
   overallPassingScore: number
   passed: boolean
+  /** Số phiên bản đề của lượt thi (v1, v2...); null = không có snapshot. */
+  publishedVersionNo?: number | null
   groupScores: AttemptGroupScore[]
 }
 

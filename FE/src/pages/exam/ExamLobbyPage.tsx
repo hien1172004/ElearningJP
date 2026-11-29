@@ -88,7 +88,7 @@ export const ExamLobbyPage: React.FC = () => {
 
   const levels: (JlptLevel | 'ALL')[] = ['ALL', 'N5', 'N4', 'N3', 'N2', 'N1']
 
-  // Map trạng thái làm bài mới nhất của từng đề thi
+  // Map trạng thái làm bài mới nhất của từng đề thi (lịch sử BE trả mới nhất trước; lượt đang làm luôn ưu tiên)
   const userExamStatusMap = useMemo(() => {
     const map: Record<number, { status: 'IN_PROGRESS' | 'PASSED' | 'FAILED' | 'NOT_STARTED'; attemptId: number; score?: number }> = {}
     if (!isAuthenticated || !myHistory || myHistory.length === 0) return map
@@ -97,7 +97,7 @@ export const ExamLobbyPage: React.FC = () => {
       const existing = map[attempt.examId]
       if (attempt.status === 'IN_PROGRESS') {
         map[attempt.examId] = { status: 'IN_PROGRESS', attemptId: attempt.attemptId }
-      } else if (!existing || existing.status !== 'IN_PROGRESS') {
+      } else if (!existing) {
         map[attempt.examId] = {
           status: attempt.passed ? 'PASSED' : 'FAILED',
           attemptId: attempt.attemptId,

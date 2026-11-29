@@ -212,6 +212,11 @@ export const ExamHistoryPage: React.FC = () => {
 
                     <h3 className="text-base font-bold text-sumi">
                       {item.examTitle}
+                      {item.publishedVersionNo != null && (
+                        <span className="ml-2 align-middle text-xs font-semibold text-slate-500 bg-slate-100 rounded px-1.5 py-0.5">
+                          Đề v{item.publishedVersionNo}
+                        </span>
+                      )}
                     </h3>
 
                     <div className="flex items-center gap-4 text-xs text-nibi">
