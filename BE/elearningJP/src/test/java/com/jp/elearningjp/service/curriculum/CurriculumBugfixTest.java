@@ -78,6 +78,7 @@ class CurriculumBugfixTest {
     @Mock PublishedLessonResolver publishedLessonResolver;
     @Mock CourseSnapshotReader courseSnapshotReader;
     @Mock LessonDraftService lessonDraftService;
+    @Mock com.jp.elearningjp.service.subscription.SubscriptionService subscriptionService;
     @org.mockito.Mock com.jp.elearningjp.repository.curriculum.LessonReviewRequestRepository lessonReviewRequestRepository;
     @InjectMocks CourseService courseService;
     @InjectMocks LessonService lessonService;

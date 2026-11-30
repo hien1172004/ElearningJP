@@ -30,8 +30,10 @@ class TranslationServiceTest {
     @BeforeEach
     void setUp() {
         objectMapper = new ObjectMapper();
-        translationService = new TranslationServiceImpl(messageRepository, objectMapper);
+        // spy để test không gọi Gemini/Google Translate thật (phụ thuộc mạng)
+        translationService = spy(new TranslationServiceImpl(messageRepository, objectMapper));
         translationService.init();
+        lenient().doReturn("Chào buổi sáng").when(translationService).translateJapaneseToVietnamese(anyString());
     }
 
     @Test
@@ -78,7 +80,7 @@ class TranslationServiceTest {
         assertNotNull(response);
         assertEquals(20L, response.getMessageId());
         assertEquals("おはようございます", response.getOriginalText());
-        assertNotNull(response.getTranslatedText());
+        assertEquals("Chào buổi sáng", response.getTranslatedText());
 
         verify(messageRepository, times(1)).save(any(AiMessage.class));
     }

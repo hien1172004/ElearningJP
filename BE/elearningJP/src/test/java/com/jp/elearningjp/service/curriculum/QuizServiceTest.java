@@ -259,13 +259,6 @@ class QuizServiceTest {
                     .thenReturn(UserLessonProgress.builder().build());
             when(progressRepository.save(any(UserLessonProgress.class)))
                     .thenAnswer(inv -> inv.getArgument(0));
-            when(srsItemRepository.findByUserIdAndVocabIdAndDeletedFalse(anyLong(), anyLong()))
-                    .thenReturn(Optional.empty());
-            when(srsItemRepository.findByUserIdAndCharacterIdAndDeletedFalse(anyLong(), anyLong()))
-                    .thenReturn(Optional.empty());
-            when(srsItemRepository.save(any(SrsItem.class)))
-                    .thenAnswer(inv -> inv.getArgument(0));
-            when(srsReviewLogRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
             QuizSubmitResponse resp = service.submitQuiz(10L, req);
 
