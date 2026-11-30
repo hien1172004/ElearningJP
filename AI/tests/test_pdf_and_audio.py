@@ -125,14 +125,13 @@ class TestPdfAndAudioFeatures(unittest.TestCase):
         print("SUCCESS: Audio segmentation by Japanese question markers works accurately!")
 
     def test_audio_fallback_slicer(self):
-        """Kiểm thử fallback audio processor khi không có môi trường GPU/WhisperX"""
+        """Fallback khi Whisper và Gemini đều không trích xuất được: trả về danh sách rỗng (không bịa câu hỏi)"""
         print("\n--- Testing Audio Processor: Fallback Slicer ---")
         processor = AudioProcessor()
         results = processor._fallback_vad_silence_slicer("dummy_path.mp3")
         self.assertIsInstance(results, list)
-        self.assertGreater(len(results), 0)
-        self.assertIn("question_number", results[0])
-        print(f"SUCCESS: Fallback slicer returned: {results[0]}")
+        self.assertEqual(results, [])
+        print("SUCCESS: Fallback slicer returned an empty list as expected")
 
     def test_fastapi_endpoints_pdf_and_audio(self):
         """Kiểm thử trực tiếp qua HTTP Request tới các FastAPI Endpoints"""
