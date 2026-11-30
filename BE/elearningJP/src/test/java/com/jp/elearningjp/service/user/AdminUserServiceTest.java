@@ -54,6 +54,7 @@ class AdminUserServiceTest {
     @Mock CurrentUserService currentUserService;
     @Mock UserTokenRevocationService userTokenRevocationService;
     @Mock PasswordEncoder passwordEncoder;
+    @Mock com.jp.elearningjp.repository.subscription.UserSubscriptionRepository userSubscriptionRepository;
 
     @InjectMocks AdminUserService service;
 

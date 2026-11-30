@@ -92,7 +92,7 @@ export interface MascotProgressProps {
   learned: number
   /** Mục tiêu số mục mỗi ngày. */
   goal: number
-  /** Đường kính khung (px). */
+  /** Đường kính TỐI ĐA (px); khung tự co nhỏ lại khi container hẹp hơn. */
   size?: number
   className?: string
 }
@@ -114,12 +114,14 @@ export const MascotProgress: React.FC<MascotProgressProps> = ({
   const waterOffsetPct = 100 - waterPct
 
   // Bong bóng chỉ nổi trong khoảng nước đang có (không vượt mặt nước).
-  const bubbleRisePx = Math.round(size * (waterPct / 100) * 0.62)
+  // Dùng đơn vị `cqw` (theo bề rộng khung) để co giãn cùng khung.
+  const bubbleRiseCqw = Number((waterPct * 0.62).toFixed(2))
 
   return (
     <div
       className={cn(styles.frame, className)}
-      style={{ width: size, height: size }}
+      // `size` là đường kính TỐI ĐA; khung co lại theo bề rộng container.
+      style={{ width: '100%', maxWidth: size, aspectRatio: '1 / 1' }}
       role="img"
       aria-label={`Đã học ${learned}/${goal} từ`}
     >
@@ -151,12 +153,12 @@ export const MascotProgress: React.FC<MascotProgressProps> = ({
               className={styles.bubble}
               style={{
                 left: bubble.left,
-                width: Math.max(4, Math.round(size * bubble.sizeRatio)),
-                height: Math.max(4, Math.round(size * bubble.sizeRatio)),
+                width: `max(4px, ${(bubble.sizeRatio * 100).toFixed(2)}cqw)`,
+                height: `max(4px, ${(bubble.sizeRatio * 100).toFixed(2)}cqw)`,
                 // Biến CSS (không phải thuộc tính layout) → set mỗi render.
                 ['--bubble-duration' as string]: `${bubble.duration}s`,
                 ['--bubble-delay' as string]: `${bubble.delay}s`,
-                ['--rise' as string]: `${bubbleRisePx}px`,
+                ['--rise' as string]: `${bubbleRiseCqw}cqw`,
               }}
             />
           ))}

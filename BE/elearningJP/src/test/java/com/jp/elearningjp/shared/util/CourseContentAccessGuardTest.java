@@ -35,6 +35,8 @@ class CourseContentAccessGuardTest {
     @Mock CurrentUserService currentUserService;
     @Mock CourseEnrollmentRepository enrollmentRepository;
     @Mock CourseTeacherRepository courseTeacherRepository;
+    @Mock com.jp.elearningjp.repository.curriculum.CourseRepository courseRepository;
+    @Mock com.jp.elearningjp.service.subscription.SubscriptionService subscriptionService;
     @Mock com.jp.elearningjp.service.curriculum.LessonDraftService lessonDraftService;
     @InjectMocks CourseAccessGuard guard;
 

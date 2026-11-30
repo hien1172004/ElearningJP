@@ -280,7 +280,8 @@ export const ProgressSummaryBlock: React.FC<ProgressSummaryBlockProps> = ({
       {/* ---------- Mascot + thẻ số liệu ---------- */}
       {/* Thẻ số liệu giới hạn rộng tối đa 440px; phần còn lại dành cho mascot */}
       <div className="grid grid-cols-1 md:grid-cols-[minmax(0,440px)_minmax(0,1fr)] gap-3">
-        <div className="grid grid-cols-2 gap-2.5 content-start">
+        {/* 2 hàng thẻ chia đều, kéo giãn bằng đúng chiều cao thẻ mascot */}
+        <div className="grid grid-cols-2 grid-rows-2 gap-2.5">
           <StatCard
             icon="words"
             label="Từ đã học"
@@ -328,8 +329,11 @@ export const ProgressSummaryBlock: React.FC<ProgressSummaryBlockProps> = ({
         </div>
 
         {/* Mascot cạnh danh */}
-        <div className="flex flex-col items-center justify-center gap-2 bg-kinari/80 border border-suna/70 rounded-xl p-4">
-          <MascotProgress learned={learnedWords} goal={goalWords} size={128} />
+        <div className="flex flex-col items-center justify-center gap-2 bg-kinari/80 border border-suna/70 rounded-xl p-3 sm:p-4 min-w-0">
+          {/* Mascot co theo bề rộng thẻ: tối đa 160px, tối thiểu ~72px */}
+          <div className="w-full min-w-[72px] max-w-[160px]">
+            <MascotProgress learned={learnedWords} goal={goalWords} size={160} />
+          </div>
           <div className="w-full max-w-[240px] text-center">
             <p className="text-[11px] font-semibold text-nibi uppercase tracking-wide">
               {GOAL_PERIOD_LABEL[goalPeriod]}

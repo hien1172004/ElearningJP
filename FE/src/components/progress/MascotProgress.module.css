@@ -11,7 +11,10 @@
   overflow: hidden;
   border-radius: 9999px;
   isolation: isolate;
+  /* Co theo container (width/maxWidth đặt inline); không bị flex bóp méo. */
   flex: none;
+  /* Cho phép bong bóng dùng đơn vị cqw theo bề rộng khung. */
+  container-type: inline-size;
 }
 
 /* ---------- Lớp 1: nền gradient theo state ---------- */

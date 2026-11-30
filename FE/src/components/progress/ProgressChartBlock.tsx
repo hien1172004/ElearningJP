@@ -1,6 +1,7 @@
 import React from 'react'
 import { Button } from 'antd'
-import { BarChart3, CircleAlert, RefreshCw, Sparkles } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { BarChart3, BookOpen, CircleAlert, RefreshCw, Sparkles } from 'lucide-react'
 import {
   Bar,
   CartesianGrid,
@@ -202,7 +203,9 @@ const ErrorBlock: React.FC<{ onRetry?: () => void; message?: string }> = ({
 )
 
 const EmptyBlock: React.FC = () => (
-  <div className="bg-surface rounded-xl border border-suna shadow-xs p-6">
+  // min-h xấp xỉ chiều cao khối biểu đồ (header + 280px + chú giải + padding)
+  // để trang không giật khi dữ liệu xuất hiện.
+  <div className="bg-surface rounded-xl border border-suna shadow-xs p-6 min-h-90 h-full flex items-start justify-start">
     <div className="flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left">
       <span className="flex items-center justify-center w-[72px] h-[72px] rounded-full bg-kamenozoki text-ai shrink-0">
         <Sparkles className="w-9 h-9" aria-hidden="true" />
@@ -213,6 +216,11 @@ const EmptyBlock: React.FC = () => (
           Bạn chưa học từ nào mới trong kỳ này. Mỗi lần tra một từ MỚI trong
           từ điển sẽ được ghi nhận vào biểu đồ.
         </p>
+        <Link to="/dictionary" className="inline-block mt-3">
+          <Button type="primary" icon={<BookOpen className="w-4 h-4" />}>
+            Mở từ điển để học từ mới
+          </Button>
+        </Link>
       </div>
     </div>
   </div>
