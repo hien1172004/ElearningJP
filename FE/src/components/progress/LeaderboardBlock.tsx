@@ -312,7 +312,7 @@ export const LeaderboardBlock: React.FC = () => {
   const entries = board?.entries ?? []
 
   return (
-    <section className="space-y-3" aria-label="Bảng xếp hạng tuần">
+    <section className="flex flex-col gap-3 h-full" aria-label="Bảng xếp hạng tuần">
       {/* ---------- Header + bộ chọn tuần (tự xuống dòng khi hẹp, tiêu đề không bị bẻ chữ) ---------- */}
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
         <div>
@@ -322,11 +322,11 @@ export const LeaderboardBlock: React.FC = () => {
           </h2>
           <p className="text-xs text-gray-500 mt-0.5 flex items-center gap-1.5">
             {formatWeekLabel(week)}
-            {board?.totalPlayers != null && (
+            {/* {board?.totalPlayers != null && (
               <span className="text-gray-400">
                 · {formatCompactNumber(board.totalPlayers)} người có điểm
               </span>
-            )}
+            )} */}
           </p>
         </div>
 
@@ -372,7 +372,7 @@ export const LeaderboardBlock: React.FC = () => {
       </div>
 
       {/* ---------- Bảng + hạng của tôi ---------- */}
-      <div>
+      <div className="flex flex-col flex-1">
         {entries.length === 0 ? (
           <EmptyBlock isCurrentWeek={viewingCurrentWeek} />
         ) : (
@@ -401,12 +401,15 @@ export const LeaderboardBlock: React.FC = () => {
               ))}
             </div>
 
-            <MyRankCard
-              rank={myRank?.rank ?? null}
-              score={myRank?.score ?? null}
-              totalPlayers={myRank?.totalPlayers ?? null}
-              inTop={myRank?.inTop ?? false}
-            />
+            {/* Hạng của tôi dính đáy thẻ */}
+            <div className="mt-auto">
+              <MyRankCard
+                rank={myRank?.rank ?? null}
+                score={myRank?.score ?? null}
+                totalPlayers={myRank?.totalPlayers ?? null}
+                inTop={myRank?.inTop ?? false}
+              />
+            </div>
           </>
         )}
       </div>

@@ -124,7 +124,8 @@ export const TopLookupsBlock: React.FC = () => {
   }
 
   return (
-    <section className="space-y-3" aria-label="Từ đã tra nhiều nhất">
+    // flex-col + h-full: phần chip co giãn, hàng nút luôn dính đáy thẻ.
+    <section className="flex flex-col gap-3 h-full" aria-label="Từ đã tra nhiều nhất">
       {/* ---------- Header ---------- */}
       <div>
         <h2 className="text-base font-extrabold text-gray-900 flex items-center gap-2">
@@ -137,7 +138,7 @@ export const TopLookupsBlock: React.FC = () => {
       </div>
 
       {/* ---------- Chip + nút tra cứu ---------- */}
-      <div>
+      <div className="flex flex-col flex-1">
         {entries.length === 0 ? (
           <EmptyBlock />
         ) : (
@@ -154,7 +155,7 @@ export const TopLookupsBlock: React.FC = () => {
         )}
 
         {/* ---------- Nút hành động ---------- */}
-        <div className="mt-3 pt-3 border-t border-suna/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="mt-auto pt-3 border-t border-suna/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <p className="text-[10px] text-nibi flex items-start gap-1">
             <Info className="w-3 h-3 shrink-0 mt-px text-ai" />
             <span>

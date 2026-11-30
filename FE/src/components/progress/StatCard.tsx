@@ -84,7 +84,7 @@ export const StatCard: React.FC<StatCardProps> = ({
 
   return (
     // Bố cục dọc (icon + delta trên, số liệu dưới); viền cát nhẹ — nền giấy nhạt
-    <div className={cn('bg-kinari/80 rounded-xl border border-suna/70 p-3.5 flex flex-col gap-1.5', className)}>
+    <div className={cn('bg-kinari/80 rounded-xl border border-suna/70 p-3.5 flex flex-col justify-between gap-1.5', className)}>
       <div className="flex items-start justify-between gap-2">
         <span
           className={cn(
