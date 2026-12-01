@@ -134,6 +134,34 @@ class PremiumSubscriptionScenarioTest extends ScenarioTestBase {
     }
 
     @Test
+    @DisplayName("PayOS gửi trùng 2 webhook cùng lúc: chỉ kích hoạt gói 1 lần, cả 2 đều báo xử lý xong")
+    void concurrentDuplicateWebhooksActivateOnce() throws Exception {
+        long studentId = createStudent("webhook-trung");
+        PaymentOrderResponse order = paymentService.createPaymentOrder(studentId,
+                CreatePaymentOrderRequest.builder().planId("PRO_1M").build());
+
+        // 2 luồng chờ cùng 1 hiệu lệnh rồi gọi webhook — tái hiện PayOS retry khi request đầu chưa trả lời
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<Boolean> call = () -> {
+                go.await();
+                return webhook(paidWebhook(order.getOrderCode(), order.getAmountVnd()));
+            };
+            var first = pool.submit(call);
+            var second = pool.submit(call);
+            go.countDown();
+            assertThat(first.get()).isTrue();
+            assertThat(second.get()).isTrue();
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(orderStatus(order.getOrderCode())).isEqualTo("PAID");
+        assertThat(proSubscriptionRows(studentId, "PRO_1M")).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("Webhook sai không kích hoạt gói: thiếu tiền, sai chữ ký, mã đơn lạ, thanh toán thất bại")
     void invalidWebhooksNeverActivateProSubscription() {
         long studentId = createStudent("webhook-sai");

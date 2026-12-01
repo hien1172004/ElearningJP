@@ -265,9 +265,12 @@ public class PaymentService {
         }
 
         if ("00".equals(request.getCode()) || Boolean.TRUE.equals(request.getSuccess())) {
-            order.setStatus("PAID");
-            order.setPaidAt(Instant.now());
-            paymentOrderRepository.save(order);
+            // Kiểm tra "đã PAID" ở trên và ghi PAID tách rời → 2 webhook trùng cùng lúc đều thấy PENDING.
+            // Đổi trạng thái có điều kiện: chỉ request thắng mới cộng coupon và kích hoạt gói
+            if (paymentOrderRepository.markPaidIfPending(orderCode, Instant.now()) == 0) {
+                log.info("Order code={} was marked as PAID by a concurrent webhook", orderCode);
+                return true;
+            }
 
             // Tăng số lượt dùng coupon nếu có
             if (order.getCoupon() != null) {

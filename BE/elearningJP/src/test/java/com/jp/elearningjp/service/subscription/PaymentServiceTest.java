@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -64,6 +65,8 @@ class PaymentServiceTest {
                 .plan(SubscriptionPlan.builder().id("PRO_1M").build())
                 .amountVnd(99000).status("PENDING").build();
         when(paymentOrderRepository.findByOrderCode(ORDER_CODE)).thenReturn(Optional.of(order));
+        // Không có webhook nào chạy song song → request này đổi được PENDING → PAID
+        when(paymentOrderRepository.markPaidIfPending(eq(ORDER_CODE), any())).thenReturn(1);
     }
 
     /** data giống PayOS gửi: có cả trường ngoài DTO và trường null. */
