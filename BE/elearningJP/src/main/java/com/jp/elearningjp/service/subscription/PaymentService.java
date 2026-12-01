@@ -1,5 +1,6 @@
 package com.jp.elearningjp.service.subscription;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jp.elearningjp.dto.request.subscription.ApplyCouponRequest;
@@ -45,7 +46,9 @@ public class PaymentService {
     final CouponRepository couponRepository;
     final UserRepository userRepository;
     final SubscriptionService subscriptionService;
-    final ObjectMapper objectMapper = new ObjectMapper();
+    // PayOS gửi thêm nhiều trường (counterAccount*, virtualAccount*...) không có trong DTO
+    final ObjectMapper objectMapper = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     @Value("${app.payos.client-id:}")
     String payosClientId;
@@ -107,8 +110,11 @@ public class PaymentService {
         String qrCode = null;
         String paymentLinkId = null;
 
+        boolean payosConfigured = payosClientId != null && !payosClientId.isBlank()
+                && payosApiKey != null && !payosApiKey.isBlank();
+
         // Gọi PayOS API nếu đã cấu hình Key
-        if (payosClientId != null && !payosClientId.isBlank() && payosApiKey != null && !payosApiKey.isBlank()) {
+        if (payosConfigured) {
             try {
                 String signature = PayosChecksumUtil.createSignature(
                         finalAmount,
@@ -148,10 +154,12 @@ public class PaymentService {
             } catch (Exception e) {
                 log.error("Failed to call PayOS API: {}", e.getMessage());
             }
-        }
-
-        // Dự phòng cho môi trường dev local nếu chưa có key PayOS thật
-        if (qrCode == null) {
+            // Đã có key mà PayOS lỗi → báo lỗi, không bao giờ hiện QR dự phòng (tiền sẽ vào tài khoản lạ)
+            if (qrCode == null) {
+                throw new AppException(ErrorCode.PAYMENT_GATEWAY_ERROR);
+            }
+        } else {
+            // Dự phòng cho môi trường dev local chưa có key PayOS thật
             // Chuỗi VietQR dự phòng
             qrCode = String.format(
                     "https://img.vietqr.io/image/MB-0348888888-compact2.png?amount=%d&addInfo=%s&accountName=ELEARNINGJP",
@@ -218,11 +226,21 @@ public class PaymentService {
      * Xử lý Webhook bắn về từ PayOS khi thanh toán thành công
      */
     @Transactional
-    public boolean handlePayosWebhook(PayosWebhookRequest request) {
-        if (request == null || request.getData() == null) {
+    public boolean handlePayosWebhook(JsonNode body) {
+        if (body == null || !body.path("data").isObject()) {
             log.warn("Invalid PayOS webhook request received");
             return false;
         }
+
+        // Chữ ký PayOS tính trên toàn bộ object data gốc (mọi trường), nên verify trên data thô
+        // trước khi tin bất kỳ giá trị nào trong request
+        @SuppressWarnings("unchecked")
+        Map<String, Object> rawData = objectMapper.convertValue(body.get("data"), Map.class);
+        if (!PayosChecksumUtil.verifyWebhookSignature(rawData, body.path("signature").asText(null), payosChecksumKey)) {
+            log.warn("PayOS webhook signature verification failed");
+            return false;
+        }
+        PayosWebhookRequest request = objectMapper.convertValue(body, PayosWebhookRequest.class);
 
         Long orderCode = request.getData().getOrderCode();
         if (orderCode == null)
@@ -239,26 +257,8 @@ public class PaymentService {
             return true;
         }
 
-        // Kiểm tra chữ ký webhook nếu key đã được cấu hình
-        if (payosChecksumKey != null && !payosChecksumKey.isBlank() && request.getSignature() != null) {
-            Map<String, Object> dataMap = new HashMap<>();
-            var d = request.getData();
-            dataMap.put("orderCode", d.getOrderCode());
-            dataMap.put("amount", d.getAmount());
-            dataMap.put("description", d.getDescription());
-            dataMap.put("accountNumber", d.getAccountNumber());
-            dataMap.put("reference", d.getReference());
-            dataMap.put("transactionDateTime", d.getTransactionDateTime());
-            dataMap.put("currency", d.getCurrency());
-            dataMap.put("paymentLinkId", d.getPaymentLinkId());
-            if (!PayosChecksumUtil.verifyWebhookSignature(dataMap, request.getSignature(), payosChecksumKey)) {
-                log.warn("PayOS webhook signature verification failed for orderCode={}", orderCode);
-                return false;
-            }
-        }
-
-        // Kiểm tra số tiền thanh toán không được nhỏ hơn amountVnd của đơn hàng
-        if (request.getData().getAmount() != null && request.getData().getAmount() < order.getAmountVnd()) {
+        // Số tiền thanh toán bắt buộc có và không được nhỏ hơn amountVnd của đơn hàng
+        if (request.getData().getAmount() == null || request.getData().getAmount() < order.getAmountVnd()) {
             log.warn("Payment amount mismatch for orderCode={}: expected={}, received={}",
                     orderCode, order.getAmountVnd(), request.getData().getAmount());
             return false;

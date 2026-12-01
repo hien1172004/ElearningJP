@@ -1,5 +1,6 @@
 package com.jp.elearningjp.scenario;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jp.elearningjp.dto.request.exam.ImportExamRequest;
 import com.jp.elearningjp.dto.request.exam.ImportExamRequest.ImportOptionRequest;
 import com.jp.elearningjp.dto.request.exam.ImportExamRequest.ImportQuestionRequest;
@@ -110,7 +111,7 @@ class PremiumSubscriptionScenarioTest extends ScenarioTestBase {
         assertThat(couponUsedCount(couponCode)).isZero();
 
         // 4. PayOS báo thanh toán thành công → đơn PAID, gói PRO 30 ngày, dùng mã giảm giá 1 lần
-        assertThat(paymentService.handlePayosWebhook(paidWebhook(order.getOrderCode(), order.getAmountVnd()))).isTrue();
+        assertThat(webhook(paidWebhook(order.getOrderCode(), order.getAmountVnd()))).isTrue();
         assertThat(orderStatus(order.getOrderCode())).isEqualTo("PAID");
         assertThat(subscriptionService.isUserPro(studentId)).isTrue();
         UserSubscriptionResponse pro = subscriptionService.getMySubscription(studentId);
@@ -127,7 +128,7 @@ class PremiumSubscriptionScenarioTest extends ScenarioTestBase {
         assertThat(subscriptionService.getMyWallet(studentId).getTotalAvailableTokens()).isEqualTo(tokensBefore);
 
         // 6. PayOS gửi lại cùng webhook: vẫn báo xử lý xong nhưng không nhân đôi gói, không dùng thêm mã giảm giá
-        assertThat(paymentService.handlePayosWebhook(paidWebhook(order.getOrderCode(), order.getAmountVnd()))).isTrue();
+        assertThat(webhook(paidWebhook(order.getOrderCode(), order.getAmountVnd()))).isTrue();
         assertThat(proSubscriptionRows(studentId, "PRO_1M")).isEqualTo(1);
         assertThat(couponUsedCount(couponCode)).isEqualTo(1);
     }
@@ -141,28 +142,23 @@ class PremiumSubscriptionScenarioTest extends ScenarioTestBase {
         long code = order.getOrderCode();
         int price = order.getAmountVnd();
 
-        assertThat(paymentService.handlePayosWebhook(paidWebhook(code, price - 1))).isFalse();            // thiếu tiền
-        assertThat(paymentService.handlePayosWebhook(withSignature(paidWebhook(code, price), "chu-ky-sai"))).isFalse();
-        assertThat(paymentService.handlePayosWebhook(paidWebhook(code + 7, price))).isFalse();             // đơn không tồn tại
+        assertThat(webhook(paidWebhook(code, price - 1))).isFalse();            // thiếu tiền
+        assertThat(webhook(withSignature(paidWebhook(code, price), "chu-ky-sai"))).isFalse();
+        assertThat(webhook(paidWebhook(code + 7, price))).isFalse();             // đơn không tồn tại
         PayosWebhookRequest failed = paidWebhook(code, price);
         failed.setCode("01");
         failed.setSuccess(false);
-        assertThat(paymentService.handlePayosWebhook(sign(failed))).isFalse();                              // PayOS báo thất bại
+        assertThat(webhook(sign(failed))).isFalse();                              // PayOS báo thất bại
 
         assertThat(orderStatus(code)).isEqualTo("PENDING");
         assertThat(subscriptionService.isUserPro(studentId)).isFalse();
     }
 
     /**
-     * BUG ĐÃ BIẾT (phát hiện khi viết scenario này): {@code PaymentService.handlePayosWebhook} chỉ kiểm tra chữ ký khi
-     * request CÓ trường signature ({@code request.getSignature() != null}), và {@code PayosChecksumUtil.verifyWebhookSignature}
-     * cũng coi chữ ký null là hợp lệ ("dev chưa cấu hình key"). Endpoint {@code /subscriptions/webhook} lại public
-     * (không cần đăng nhập) nên ai biết {@code orderCode} (có trong response tạo đơn) chỉ cần gửi webhook KHÔNG kèm signature
-     * là kích hoạt PRO miễn phí, kể cả khi đã cấu hình checksum key. Bỏ {@code @Disabled} khi đã sửa
-     * (bắt buộc signature khi đã có checksum key).
+     * Endpoint {@code /subscriptions/webhook} public: trước đây webhook KHÔNG kèm signature vẫn kích hoạt PRO
+     * (chỉ cần biết {@code orderCode}). Nay chữ ký là bắt buộc.
      */
     @Test
-    @org.junit.jupiter.api.Disabled("BUG bảo mật: webhook không kèm signature vẫn kích hoạt PRO dù đã cấu hình checksum key — xem javadoc")
     @DisplayName("Webhook KHÔNG kèm chữ ký phải bị từ chối khi đã cấu hình checksum key")
     void unsignedWebhookIsRejectedWhenChecksumKeyIsConfigured() {
         long studentId = createStudent("webhook-khong-ky");
@@ -172,7 +168,7 @@ class PremiumSubscriptionScenarioTest extends ScenarioTestBase {
         PayosWebhookRequest unsigned = paidWebhook(order.getOrderCode(), order.getAmountVnd());
         unsigned.setSignature(null);
 
-        assertThat(paymentService.handlePayosWebhook(unsigned)).isFalse();
+        assertThat(webhook(unsigned)).isFalse();
         assertThat(subscriptionService.isUserPro(studentId)).isFalse();
     }
 
@@ -246,11 +242,16 @@ class PremiumSubscriptionScenarioTest extends ScenarioTestBase {
         return code;
     }
 
+    /** Gửi webhook dạng JSON như PayOS gửi tới controller. */
+    private boolean webhook(PayosWebhookRequest request) {
+        return paymentService.handlePayosWebhook(new ObjectMapper().valueToTree(request));
+    }
+
     /** Tạo đơn và giả lập PayOS báo thanh toán đủ tiền. */
     private void buy(long userId, String planId) {
         PaymentOrderResponse order = paymentService.createPaymentOrder(userId,
                 CreatePaymentOrderRequest.builder().planId(planId).build());
-        assertThat(paymentService.handlePayosWebhook(paidWebhook(order.getOrderCode(), order.getAmountVnd()))).isTrue();
+        assertThat(webhook(paidWebhook(order.getOrderCode(), order.getAmountVnd()))).isTrue();
     }
 
     /** Webhook thanh toán thành công, ký đúng bằng khóa checksum như PayOS. */

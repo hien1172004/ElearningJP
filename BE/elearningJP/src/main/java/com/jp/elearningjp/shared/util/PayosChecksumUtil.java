@@ -37,16 +37,17 @@ public final class PayosChecksumUtil {
      * Xác thực chữ ký webhook từ PayOS
      */
     public static boolean verifyWebhookSignature(Map<String, Object> data, String signature, String checksumKey) {
+        // Thiếu key hoặc chữ ký → từ chối: webhook là API công khai, không xác thực được thì không tin
         if (checksumKey == null || checksumKey.isBlank() || signature == null) {
-            return true; // Nếu chưa cấu hình checksum key trong dev thì bỏ qua xác thực chữ ký
+            return false;
         }
-        // Sắp xếp các key trong data theo bảng chữ cái
+        // Sắp xếp các key trong data theo bảng chữ cái; giá trị null tính là chuỗi rỗng (giống SDK PayOS)
         Map<String, Object> sortedMap = new TreeMap<>(data);
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, Object> entry : sortedMap.entrySet()) {
-            if (entry.getValue() != null && !entry.getKey().equalsIgnoreCase("signature")) {
+            if (!entry.getKey().equalsIgnoreCase("signature")) {
                 if (sb.length() > 0) sb.append("&");
-                sb.append(entry.getKey()).append("=").append(entry.getValue());
+                sb.append(entry.getKey()).append("=").append(entry.getValue() == null ? "" : entry.getValue());
             }
         }
         String expectedSignature = hmacSha256(sb.toString(), checksumKey);

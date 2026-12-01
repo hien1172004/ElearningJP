@@ -2,7 +2,7 @@ package com.jp.elearningjp.controller.subscription;
 
 import com.jp.elearningjp.dto.request.subscription.ApplyCouponRequest;
 import com.jp.elearningjp.dto.request.subscription.CreatePaymentOrderRequest;
-import com.jp.elearningjp.dto.request.subscription.PayosWebhookRequest;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.jp.elearningjp.dto.response.subscription.ApplyCouponResponse;
 import com.jp.elearningjp.dto.response.subscription.PaymentOrderResponse;
 import com.jp.elearningjp.dto.response.subscription.SubscriptionPlanResponse;
@@ -98,9 +98,10 @@ public class SubscriptionController {
 
     @Operation(summary = "Webhook nhận thông báo thanh toán tự động từ PayOS", security = {})
     @PostMapping("/webhook")
-    public Map<String, Object> handlePayosWebhook(@RequestBody PayosWebhookRequest request) {
-        log.info("Received PayOS webhook for orderCode={}", request.getData() != null ? request.getData().getOrderCode() : null);
-        boolean handled = paymentService.handlePayosWebhook(request);
+    public Map<String, Object> handlePayosWebhook(@RequestBody JsonNode body) {
+        log.info("Received PayOS webhook for orderCode={}", body.path("data").path("orderCode").asText(null));
+        // Giữ body thô để verify chữ ký trên đúng dữ liệu PayOS gửi
+        boolean handled = paymentService.handlePayosWebhook(body);
         return Map.of("success", handled);
     }
 }
