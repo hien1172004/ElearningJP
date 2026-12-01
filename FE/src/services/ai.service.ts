@@ -1,6 +1,24 @@
 import axios from 'axios'
+import { storage } from '@/utils/storage'
+import { refreshAccessToken } from '@/utils/tokenRefresh'
 
-const AI_API_URL = import.meta.env.VITE_AI_API_URL || 'http://localhost:8000'
+export const AI_API_URL = import.meta.env.VITE_AI_API_URL || 'http://localhost:8000'
+
+/**
+ * fetch tới AI kèm access token của BE (AI tự verify JWT cho API tốn Gemini/CPU).
+ * 401 (token hết hạn) → cấp lại token 1 lần rồi gửi lại, giống interceptor của axiosClient.
+ */
+export async function aiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const send = (token: string | null) =>
+    fetch(`${AI_API_URL}${path}`, {
+      ...init,
+      headers: { ...(init.headers as Record<string, string>), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    })
+  const res = await send(storage.getAccessToken())
+  if (res.status !== 401) return res
+  const newToken = await refreshAccessToken().catch(() => null)
+  return newToken ? send(newToken) : res
+}
 
 export interface PredictionItem {
   char: string
