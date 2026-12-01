@@ -1,4 +1,5 @@
 import { axiosClient } from './api/axiosClient'
+import { aiFetch } from './ai.service'
 import { storage } from '@/utils/storage'
 import type { PageResponse } from '@/types/api.types'
 import type {
@@ -210,8 +211,7 @@ export const speakingService = {
     incompleteTasks?: string[]
   }): Promise<Array<{ ja: string; vi: string }>> {
     try {
-      const AI_API_URL = import.meta.env.VITE_AI_API_URL || 'http://localhost:8000'
-      const response = await fetch(`${AI_API_URL}/api/v1/speaking/suggestions`, {
+      const response = await aiFetch('/api/v1/speaking/suggestions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

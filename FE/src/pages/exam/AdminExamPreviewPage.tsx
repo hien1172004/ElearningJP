@@ -4,6 +4,7 @@ import { confirmDialog } from '@/components/common/ConfirmModal'
 import React, { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { examService } from '@/services/exam.service'
+import { aiFetch } from '@/services/ai.service'
 import { isConcurrentModification } from '@/lib/queryClient'
 import type {
   AdminExamPreview,
@@ -589,7 +590,6 @@ export const AdminExamPreviewPage: React.FC = () => {
     setAiSectionError(null)
 
     const isListening = activeSection.sessionType === 'LISTENING'
-    const aiBase = import.meta.env.VITE_AI_SERVICE_URL || 'http://localhost:8000'
 
     try {
       if (isListening) {
@@ -611,7 +611,7 @@ export const AdminExamPreviewPage: React.FC = () => {
           formData.append('answer_file', aiAnswerFile)
         }
 
-        const res = await fetch(`${aiBase}/api/v1/ai/extract-section?section_type=LISTENING&jlpt_level=${previewData?.jlptLevel || 'N5'}`, {
+        const res = await aiFetch(`/api/v1/ai/extract-section?section_type=LISTENING&jlpt_level=${previewData?.jlptLevel || 'N5'}`, {
           method: 'POST',
           body: formData,
         })
@@ -644,7 +644,7 @@ export const AdminExamPreviewPage: React.FC = () => {
           : activeSection.sessionType === 'GRAMMAR_READING'
           ? 'GRAMMAR_READING'
           : 'VOCABULARY'
-        const res = await fetch(`${aiBase}/api/v1/ai/extract-section?section_type=${secType}&jlpt_level=${previewData?.jlptLevel || 'N5'}`, {
+        const res = await aiFetch(`/api/v1/ai/extract-section?section_type=${secType}&jlpt_level=${previewData?.jlptLevel || 'N5'}`, {
           method: 'POST',
           body: formData,
         })
@@ -972,11 +972,10 @@ export const AdminExamPreviewPage: React.FC = () => {
     if (!examId || !activeSection) return
     try {
       setIsBatchApplyingAnswerKey(true)
-      const aiBase = import.meta.env.VITE_AI_SERVICE_URL || 'http://localhost:8000'
       const formData = new FormData()
       formData.append('file', file)
 
-      const res = await fetch(`${aiBase}/api/v1/ai/parse-answer-key?jlpt_level=${previewData?.jlptLevel || 'N5'}&section_type=${activeSection.sessionType}`, {
+      const res = await aiFetch(`/api/v1/ai/parse-answer-key?jlpt_level=${previewData?.jlptLevel || 'N5'}&section_type=${activeSection.sessionType}`, {
         method: 'POST',
         body: formData,
       })
