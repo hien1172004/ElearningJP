@@ -157,6 +157,42 @@ class ExamAttemptAndRegradeScenarioTest extends ScenarioTestBase {
         assertThat(examResultNotificationCount(studentB)).isEqualTo(2);
     }
 
+    @Test
+    @DisplayName("Quá giờ: không lưu thêm đáp án; nộp muộn vẫn chấm bằng đáp án đã lưu, thời gian làm bài không vượt thời lượng đề")
+    void lateAttemptKeepsOnlyAnswersSavedBeforeDeadline() {
+        long adminId = createAdmin("admin-qua-gio");
+        long studentId = createStudent("nop-muon");
+        long examId = importExamWithThreeQuestions(adminId);
+        loginAsAdmin(adminId);
+        adminExamService.publishExam(examId, PublishExamRequest.builder().changelog("Bản đầu").build());
+
+        // 1. Bắt đầu: thời lượng server lưu không ngắn hơn đồng hồ FE (tổng các phần, phần thiếu tính 30 phút)
+        ExamTakingResponse taking = examAttemptService.startExam(examId, studentId, fullExam());
+        int minutes = jdbc.queryForObject(
+                "SELECT target_duration_minutes FROM exam_attempts WHERE id = ?", Integer.class, taking.getAttemptId());
+        assertThat(minutes).isGreaterThanOrEqualTo(taking.getSections().stream()
+                .mapToInt(s -> s.getDurationMinutes() != null ? s.getDurationMinutes() : 30).sum());
+
+        // 2. Lưu 1 đáp án đúng trước hạn, rồi lùi giờ bắt đầu quá thời lượng + 2 phút bù trễ
+        examAttemptService.saveAnswer(taking.getAttemptId(), studentId, answer(question(taking, "Câu 1"), 1));
+        jdbc.update("UPDATE exam_attempts SET started_at = started_at - make_interval(mins => ?) WHERE id = ?",
+                minutes + 3, taking.getAttemptId());
+
+        // 3. Quá giờ: gọi API lưu đáp án trực tiếp bị chặn
+        assertThatThrownBy(() -> examAttemptService.saveAnswer(taking.getAttemptId(), studentId,
+                answer(question(taking, "Câu 2"), 1)))
+                .isInstanceOf(AppException.class)
+                .extracting(e -> ((AppException) e).getErrorCode())
+                .isEqualTo(ErrorCode.EXAM_TIME_EXPIRED);
+
+        // 4. Nộp muộn kèm 2 đáp án đúng mới: vẫn chấm nhưng chỉ tính câu đã lưu trước hạn
+        ExamResultResponse result = examAttemptService.submitExam(taking.getAttemptId(), studentId,
+                submit(answer(question(taking, "Câu 2"), 1), answer(question(taking, "Câu 3"), 1)));
+        assertThat(result.getStatus()).isEqualTo(AttemptStatus.SUBMITTED);
+        assertThat(result.getTotalRawScore()).isEqualByComparingTo(BigDecimal.ONE);
+        assertThat(result.getTimeSpentSeconds()).isEqualTo(minutes * 60);
+    }
+
     // ------------------------------------------------------------------ dựng dữ liệu
 
     /** Đề N5 nháp: 2 câu từ vựng + 1 câu nghe, mỗi câu 2 đáp án, đáp án đúng là key 1. */

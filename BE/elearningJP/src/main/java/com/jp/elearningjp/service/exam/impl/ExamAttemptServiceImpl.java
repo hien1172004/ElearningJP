@@ -91,13 +91,14 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
             targetDurationMinutes = targetSection.getDurationMinutes() != null
                     ? targetSection.getDurationMinutes() : 30;
         }
+        List<TakingSectionResponse> sections = liveTakingSections(exam, targetSection);
 
         ExamAttempt attempt = ExamAttempt.builder()
                 .user(user)
                 .exam(exam)
                 .attemptType(request.getAttemptType())
                 .section(targetSection)
-                .targetDurationMinutes(targetDurationMinutes)
+                .targetDurationMinutes(Math.max(targetDurationMinutes, clientTimerMinutes(sections)))
                 .startedAt(Instant.now())
                 .status(AttemptStatus.IN_PROGRESS)
                 .build();
@@ -105,7 +106,7 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         attempt = examAttemptRepository.save(attempt);
 
         ExamTakingResponse takingResp = examMapper.toTakingResponse(attempt);
-        takingResp.setSections(liveTakingSections(exam, targetSection));
+        takingResp.setSections(sections);
         return takingResp;
     }
 
@@ -172,6 +173,10 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
 
         if (attempt.getStatus() != AttemptStatus.IN_PROGRESS) {
             throw new AppException(ErrorCode.EXAM_ATTEMPT_ALREADY_SUBMITTED);
+        }
+        // Đồng hồ chỉ chạy ở FE → gọi API trực tiếp vẫn phải bị chặn khi quá giờ
+        if (isTimeExpired(attempt, Instant.now())) {
+            throw new AppException(ErrorCode.EXAM_TIME_EXPIRED);
         }
 
         if (attempt.getPublishedVersionId() != null) {
@@ -245,7 +250,10 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         ExamSnapshot snapshot = attempt.getPublishedVersionId() != null ? requireSnapshot(attempt) : null;
         List<ExamSnapshot.SectionQuestion> snapshotQuestions = snapshot != null ? attemptQuestions(attempt, snapshot) : null;
 
-        if (request != null && request.getAnswers() != null) {
+        // Quá giờ: vẫn chấm (học viên quay lại sau khi đóng tab thì FE tự nộp), nhưng chỉ tính đáp án đã lưu trước hạn
+        Instant now = Instant.now();
+        boolean expired = isTimeExpired(attempt, now);
+        if (!expired && request != null && request.getAnswers() != null) {
             for (SaveAnswerRequest ansReq : request.getAnswers()) {
                 if (snapshot != null) {
                     saveSnapshotAnswer(attempt, snapshotQuestions, ansReq);
@@ -258,7 +266,12 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         Exam exam = examRepository.findByIdWithSectionsAndScoreGroups(attempt.getExam().getId())
                 .orElseThrow(() -> new AppException(ErrorCode.EXAM_NOT_FOUND));
 
-        int timeSpentSeconds = (int) Duration.between(attempt.getStartedAt(), Instant.now()).getSeconds();
+        // Không vượt thời lượng đề: lượt nộp muộn không hiện "300 phút" trên kết quả / bảng xếp hạng
+        long timeSpentSeconds = Duration.between(attempt.getStartedAt(), now).getSeconds();
+        Integer minutes = attemptMinutes(attempt);
+        if (minutes != null) {
+            timeSpentSeconds = Math.min(timeSpentSeconds, minutes * 60L);
+        }
 
         List<GradeItem> gradeItems = snapshot != null
                 ? snapshotGradeItems(attempt, exam, snapshot)
@@ -266,8 +279,8 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
         GradeOutcome outcome = grade(attempt, exam, gradeItems);
 
         attempt.setStatus(AttemptStatus.SUBMITTED);
-        attempt.setSubmittedAt(Instant.now());
-        attempt.setTimeSpentSeconds(timeSpentSeconds);
+        attempt.setSubmittedAt(now);
+        attempt.setTimeSpentSeconds((int) timeSpentSeconds);
         examAttemptRepository.save(attempt);
 
         ExamResultResponse result = examMapper.toResultResponse(attempt);
@@ -703,21 +716,46 @@ public class ExamAttemptServiceImpl implements ExamAttemptService {
             targetDurationMinutes = section.getDurationMinutes() != null ? section.getDurationMinutes() : 30;
             sections = List.of(section);
         }
+        List<TakingSectionResponse> takingSections = snapshotTakingSections(sections);
 
         ExamAttempt attempt = examAttemptRepository.save(ExamAttempt.builder()
                 .user(user)
                 .exam(exam)
                 .attemptType(request.getAttemptType())
                 .section(targetSection)
-                .targetDurationMinutes(targetDurationMinutes)
+                .targetDurationMinutes(Math.max(targetDurationMinutes, clientTimerMinutes(takingSections)))
                 .startedAt(Instant.now())
                 .status(AttemptStatus.IN_PROGRESS)
                 .publishedVersionId(exam.getPublishedVersionId())
                 .build());
 
         ExamTakingResponse takingResp = examMapper.toTakingResponse(attempt);
-        takingResp.setSections(snapshotTakingSections(sections));
+        takingResp.setSections(takingSections);
         return takingResp;
+    }
+
+    // ============================================================
+    // GIỚI HẠN THỜI GIAN LÀM BÀI
+    // ============================================================
+
+    /** Bù trễ mạng: FE tự nộp đúng lúc đồng hồ về 0, request tới server muộn hơn một chút. */
+    static final Duration SUBMIT_GRACE = Duration.ofMinutes(2);
+
+    /** Tổng phút đồng hồ FE đếm (ExamRoomPage: phần thiếu thời lượng tính 30 phút) — server không được cắt sớm hơn. */
+    private static int clientTimerMinutes(List<TakingSectionResponse> sections) {
+        return sections.stream().mapToInt(s -> s.getDurationMinutes() != null ? s.getDurationMinutes() : 30).sum();
+    }
+
+    /** Thời lượng của lượt thi; lượt tạo trước khi có cột target_duration_minutes thì dùng tổng thời lượng đề. */
+    private static Integer attemptMinutes(ExamAttempt attempt) {
+        return attempt.getTargetDurationMinutes() != null
+                ? attempt.getTargetDurationMinutes() : attempt.getExam().getTotalDurationMinutes();
+    }
+
+    private static boolean isTimeExpired(ExamAttempt attempt, Instant now) {
+        Integer minutes = attemptMinutes(attempt);
+        return minutes != null && attempt.getStartedAt() != null
+                && now.isAfter(attempt.getStartedAt().plus(Duration.ofMinutes(minutes)).plus(SUBMIT_GRACE));
     }
 
     private List<TakingSectionResponse> snapshotTakingSections(List<ExamSnapshot.Section> sections) {
