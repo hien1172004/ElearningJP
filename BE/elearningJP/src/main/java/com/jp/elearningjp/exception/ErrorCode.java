@@ -34,6 +34,7 @@ public enum ErrorCode {
     PREMIUM_REQUIRED(1050, "Nội dung này yêu cầu gói hội viên PRO", HttpStatus.PAYMENT_REQUIRED),
     TOKEN_EXHAUSTED(1051, "Bạn đã hết lượt token AI hôm nay", HttpStatus.PAYMENT_REQUIRED),
     ORDER_NOT_FOUND(1052, "Không tìm thấy đơn hàng", HttpStatus.NOT_FOUND),
+    PAYMENT_GATEWAY_ERROR(1053, "Cổng thanh toán đang lỗi, vui lòng thử lại sau", HttpStatus.SERVICE_UNAVAILABLE),
 
 // CURRICULUM MODULE — Course (1100-1199)
     COURSE_NOT_FOUND(1100, "Không tìm thấy khóa học", HttpStatus.NOT_FOUND),
@@ -181,6 +182,7 @@ public enum ErrorCode {
     EXAM_ATTEMPT_FORBIDDEN(5005, "Bạn không có quyền truy cập bài làm này", HttpStatus.FORBIDDEN),
     EXAM_QUESTION_NOT_FOUND(5006, "Không tìm thấy câu hỏi trong đề thi", HttpStatus.NOT_FOUND),
     EXAM_OPTION_NOT_FOUND(5007, "Không tìm thấy phương án trả lời", HttpStatus.NOT_FOUND),
+    EXAM_TIME_EXPIRED(5010, "Đã hết giờ làm bài, không thể lưu thêm đáp án", HttpStatus.BAD_REQUEST),
     EXAM_NOT_YET_APPROVED(5009, "Đề thi gắn khóa chưa được duyệt — đề sẽ lên cùng lần duyệt khóa học", HttpStatus.BAD_REQUEST),
     EXAM_HAS_IN_PROGRESS_ATTEMPTS(5008, "Không thể xóa câu hỏi hoặc đề thi khi đang có thí sinh làm bài trực tiếp", HttpStatus.CONFLICT),
 

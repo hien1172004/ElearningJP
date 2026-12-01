@@ -238,16 +238,14 @@ public class AuthService {
     // =========================================================
     public void logout(LogoutRequest request) throws ParseException, JOSEException {
         try {
-            SignedJWT signedJWT = verifyToken(request.getToken(), false);
+            // isRefresh=true: token hết hạn nhưng còn refresh được vẫn phải bị chặn
+            SignedJWT signedJWT = verifyToken(request.getToken(), true);
 
-            String jwtId = signedJWT.getJWTClaimsSet().getJWTID();
-            Date expiryTime = signedJWT.getJWTClaimsSet().getExpirationTime();
-
-            // Lưu vào Redis blacklist — tự xóa khi token hết hạn
-            tokenBlacklistService.blacklist(jwtId, expiryTime);
+            // Chặn đến hết hạn refresh (không phải hết hạn access) — nếu không, sau 1 giờ token lại refresh được
+            tokenBlacklistService.blacklist(signedJWT.getJWTClaimsSet().getJWTID(), refreshDeadline(signedJWT));
 
         } catch (AppException e) {
-            // Token đã hết hạn rồi — không cần làm gì
+            // Token đã quá hạn refresh — không còn dùng được, không cần làm gì
             log.info("Token already expired, logout skipped.");
         }
     }
@@ -259,11 +257,8 @@ public class AuthService {
         // Verify với refreshable duration (dài hơn valid duration)
         SignedJWT signedJWT = verifyToken(request.getToken(), true);
 
-        String jwtId = signedJWT.getJWTClaimsSet().getJWTID();
-        Date expiryTime = signedJWT.getJWTClaimsSet().getExpirationTime();
-
-        // Vô hiệu hóa token cũ
-        tokenBlacklistService.blacklist(jwtId, expiryTime);
+        // Vô hiệu hóa token cũ đến hết hạn refresh — token đã hết hạn access cũng không refresh lại được
+        tokenBlacklistService.blacklist(signedJWT.getJWTClaimsSet().getJWTID(), refreshDeadline(signedJWT));
 
         // Tìm user và cấp token mới
         String email = signedJWT.getJWTClaimsSet().getSubject();
@@ -308,7 +303,7 @@ public class AuthService {
         // Nếu là refresh → cho phép token đã hết hạn bình thường nhưng vẫn trong refreshable window
         Instant issueTime = signedJWT.getJWTClaimsSet().getIssueTime().toInstant();
         Date expiryTime = isRefresh
-                ? Date.from(issueTime.plus(refreshableDuration, ChronoUnit.SECONDS))
+                ? refreshDeadline(signedJWT)
                 : signedJWT.getJWTClaimsSet().getExpirationTime();
 
         boolean verified = signedJWT.verify(verifier);
@@ -327,6 +322,12 @@ public class AuthService {
             throw new AppException(ErrorCode.UNAUTHENTICATED);
 
         return signedJWT;
+    }
+
+    /** Mốc cuối cùng token còn refresh được = thời điểm cấp + refreshableDuration. */
+    private Date refreshDeadline(SignedJWT signedJWT) throws ParseException {
+        return Date.from(signedJWT.getJWTClaimsSet().getIssueTime().toInstant()
+                .plus(refreshableDuration, ChronoUnit.SECONDS));
     }
 
     public String generateToken(User user) {
