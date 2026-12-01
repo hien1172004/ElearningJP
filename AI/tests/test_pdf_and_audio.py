@@ -15,6 +15,7 @@ if sys.stdout.encoding != 'utf-8':
         pass
 
 from src.main import app
+from src.auth import require_staff
 from src.exam.pdf_extractor import PDFExtractor
 from src.exam.audio_processor import AudioProcessor
 
@@ -23,9 +24,12 @@ class TestPdfAndAudioFeatures(unittest.TestCase):
 
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
+        # Các API tách đề yêu cầu JWT admin/giáo viên — test này chỉ kiểm tra xử lý file nên bỏ qua xác thực
+        app.dependency_overrides[require_staff] = lambda: {"scope": "ROLE_ADMIN"}
         self.client = TestClient(app)
 
     def tearDown(self):
+        app.dependency_overrides.clear()
         if os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir)
 

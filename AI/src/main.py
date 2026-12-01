@@ -5,7 +5,7 @@ import os
 import re
 import json
 from typing import Optional, Any, List, Dict, Union
-from fastapi import FastAPI, File, UploadFile, Query, HTTPException, Body, Response
+from fastapi import FastAPI, File, UploadFile, Query, HTTPException, Body, Response, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -30,6 +30,7 @@ try:
     from .kanji_service import KanjiRecognitionService
     from .kanjivg_service import KanjiVGService
     from .stroke_evaluator import StrokeEvaluator
+    from .auth import require_staff, require_user
 except ImportError:
     try:
         from src.schemas import (
@@ -44,6 +45,7 @@ except ImportError:
         from src.kanji_service import KanjiRecognitionService
         from src.kanjivg_service import KanjiVGService
         from src.stroke_evaluator import StrokeEvaluator
+        from src.auth import require_staff, require_user
     except ImportError:
         from schemas import (
             PredictionResponse,
@@ -57,6 +59,7 @@ except ImportError:
         from kanji_service import KanjiRecognitionService
         from kanjivg_service import KanjiVGService
         from stroke_evaluator import StrokeEvaluator
+        from auth import require_staff, require_user
 
 logger = logging.getLogger("kanji_ai")
 
@@ -69,12 +72,9 @@ app = FastAPI(
 # 1. CẤU HÌNH CORS CHO PHÉP FRONTEND REACT GỌI API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "*"
-    ],
+    # Domain FE được gọi AI, phân tách bằng dấu phẩy; deploy thì đặt domain thật (không dùng "*")
+    allow_origins=[o.strip() for o in os.environ.get(
+        "AI_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -371,7 +371,7 @@ def _is_gemini_configured() -> bool:
         return False
 
 
-@app.post("/api/v1/ai/process-audio", tags=["JLPT Exam Extraction"])
+@app.post("/api/v1/ai/process-audio", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
 async def process_audio_endpoint(
     file: UploadFile = File(...),
     jlpt_level: str = Query("N3", description="Cấp độ JLPT"),
@@ -406,7 +406,7 @@ async def process_audio_endpoint(
             os.remove(tmp_path)
 
 
-@app.post("/api/v1/ai/extract-pdf-images", tags=["JLPT Exam Extraction"])
+@app.post("/api/v1/ai/extract-pdf-images", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
 async def extract_pdf_images_endpoint(file: UploadFile = File(...)):
     """API bóc tách toàn bộ hình ảnh nhúng (tờ rơi, biển quảng cáo, tranh nghe) từ file PDF đề thi"""
     contents = await file.read()
@@ -414,7 +414,7 @@ async def extract_pdf_images_endpoint(file: UploadFile = File(...)):
     return {"success": True, "total_images": len(images), "images": images}
 
 
-@app.post("/api/v1/ai/extract-section", tags=["JLPT Exam Extraction"])
+@app.post("/api/v1/ai/extract-section", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
 async def extract_section_endpoint(
     section_type: str = Query("LISTENING", description="VOCABULARY | GRAMMAR_READING | KNOWLEDGE_READING | LISTENING"),
     jlpt_level: str = Query("N5", description="Cấp độ JLPT: N5, N4, N3, N2, N1"),
@@ -1046,7 +1046,7 @@ async def extract_section_endpoint(
         }
 
 
-@app.post("/api/v1/ai/parse-answer-key", tags=["JLPT Exam Extraction"])
+@app.post("/api/v1/ai/parse-answer-key", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
 async def parse_answer_key_endpoint(
     file: UploadFile = File(..., description="Ảnh chụp hoặc PDF bảng đáp án chính thức (正答表)"),
     section_type: Optional[str] = Query(None, description="VOCABULARY | GRAMMAR_READING | LISTENING"),
@@ -1079,7 +1079,8 @@ async def parse_answer_key_endpoint(
     }
 
 
-@app.post("/api/v1/ai/extract-exam", response_model=ExamExtractedResponse, tags=["JLPT Exam Extraction"])
+@app.post("/api/v1/ai/extract-exam", response_model=ExamExtractedResponse, tags=["JLPT Exam Extraction"],
+          dependencies=[Depends(require_staff)])
 async def extract_full_exam_endpoint(
     title: str = Query(..., description="Tiêu đề kỳ thi"),
     jlpt_level: str = Query("N3", description="Cấp độ JLPT: N5, N4, N3, N2, N1"),
@@ -1366,6 +1367,7 @@ def _generate_smart_contextual_suggestions(last_ai: str, topic: str, level: str)
     "/api/v1/speaking/suggestions",
     response_model=SpeakingSuggestionsResponse,
     tags=["AI Speaking"],
+    dependencies=[Depends(require_user)],  # gọi Gemini → bắt đăng nhập
 )
 async def get_speaking_suggestions(req: SpeakingSuggestionsRequest):
     """
