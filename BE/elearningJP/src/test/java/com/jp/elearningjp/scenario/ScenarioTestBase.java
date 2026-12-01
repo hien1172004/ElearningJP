@@ -40,6 +40,9 @@ import java.util.UUID;
 })
 public abstract class ScenarioTestBase {
 
+    /** Khóa checksum PayOS giả để scenario ký webhook; không có khóa thật nào. */
+    protected static final String PAYOS_CHECKSUM_KEY = "scenario-payos-checksum-key";
+
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
     static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
@@ -62,6 +65,7 @@ public abstract class ScenarioTestBase {
         registry.add("spring.mail.username", () -> "scenario@test.local");
         registry.add("spring.mail.password", () -> "unused");
         registry.add("app.frontend-url", () -> "http://localhost:5173");
+        registry.add("app.payos.checksum-key", () -> PAYOS_CHECKSUM_KEY);
         registry.add("CLOUD_NAME", () -> "unused");
         registry.add("CLOUD_API_KEY", () -> "unused");
         registry.add("CLOUD_API_SECRET", () -> "unused");
