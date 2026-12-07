@@ -88,3 +88,6 @@ __pycache__/
 # Claude Code (local only)
 CLAUDE.md
 docs/PROGRESS.md
+
+# Video demo (recorder, project HyperFrames, footage, render) — chỉ dùng local
+docs/demo-video/
