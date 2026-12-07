@@ -1276,43 +1276,50 @@ export const KanjiAirWritingModal: React.FC<KanjiAirWritingModalProps> = ({
         style={{ maxHeight: '94vh' }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* HEADER */}
-        <div className="flex items-center justify-between px-6 py-3.5 bg-kinari border-b border-suna">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-kamenozoki border border-ai/30 flex items-center justify-center text-ai">
+        {/* HEADER — mobile: 2 hàng (tiêu đề + nút đóng / cụm trạng thái); sm+: 1 hàng */}
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between px-3.5 sm:px-6 py-3 sm:py-3.5 bg-kinari border-b border-suna">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-kamenozoki border border-ai/30 flex items-center justify-center text-ai shrink-0">
               <CameraIcon className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-lg font-bold text-sumi tracking-wide">
-                  Viết chữ Hán trên không (Air Writing)
-                </h3>
-                <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-kamenozoki text-ai border border-ai/30">
-                  {isSimulationMode ? 'Chế độ Chuột mô phỏng' : 'Air Touch & Word Building'}
-                </span>
-                {isSimulationMode && (
-                  <button
-                    onClick={() => {
-                      setIsSimulationMode(false)
-                      setIsLoading(true)
-                      setRetryCount((c) => c + 1)
-                    }}
-                    className="px-2.5 py-0.5 text-xs font-medium rounded-full bg-kamenozoki hover:bg-ai/20 text-ai border border-ai/30 transition cursor-pointer flex items-center gap-1"
-                    title="Chuyển về kết nối Camera Webcam"
-                  >
-                    <CameraIcon className="w-3 h-3" />
-                    <span>Dùng Camera</span>
-                  </button>
-                )}
-              </div>
-              <p className="text-xs text-nibi">
-                Điều khiển 100% không chạm (👆 Vẽ, ✊ Xóa, 🤏 Chọn, ✌️ Undo, 👍 Tra từ) • Ghép cụm từ Kanji
+            <div className="min-w-0 flex-1">
+              <h3 className="text-base sm:text-lg leading-snug font-bold text-sumi tracking-wide">
+                Viết chữ Hán trên không (Air Writing)
+              </h3>
+              <p className="text-xs leading-snug text-nibi mt-0.5">
+                Điều khiển 100% không chạm (👆 Vẽ, ✊ Xóa, 🤏 Chọn, ✌️ Undo, 👍 Tra từ)
+                <span className="hidden sm:inline"> • Ghép cụm từ Kanji</span>
               </p>
             </div>
+
+            {/* Nút đóng trên mobile — cố định góc phải hàng tiêu đề */}
+            <button
+              onClick={onClose}
+              className="sm:hidden p-2 -mr-1 text-nibi hover:text-sumi hover:bg-kamenozoki rounded-xl transition cursor-pointer shrink-0"
+              title="Đóng"
+              aria-label="Đóng"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
 
           {/* CÁC HUY HIỆU TRẠNG THÁI */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap sm:shrink-0">
+            {isSimulationMode && (
+              <button
+                onClick={() => {
+                  setIsSimulationMode(false)
+                  setIsLoading(true)
+                  setRetryCount((c) => c + 1)
+                }}
+                className="px-2.5 py-1 text-xs font-medium rounded-full bg-kamenozoki hover:bg-ai/20 text-ai border border-ai/30 transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                title="Đang dùng chuột mô phỏng — chuyển về kết nối Camera Webcam"
+              >
+                <CameraIcon className="w-3 h-3 shrink-0" />
+                <span>Dùng Camera</span>
+              </button>
+            )}
+
             {/* Nút bật/tắt âm thanh phản hồi */}
             <button
               onClick={() => setSoundEnabled((prev) => !prev)}
@@ -1328,7 +1335,7 @@ export const KanjiAirWritingModal: React.FC<KanjiAirWritingModalProps> = ({
 
             {/* Trạng thái Bút vẽ (Pen Status) */}
             <div
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition ${
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition whitespace-nowrap ${
                 isDrawing
                   ? 'bg-kamenozoki text-ai border-ai/30 animate-pulse'
                   : 'bg-kinari text-nibi border-suna'
@@ -1358,11 +1365,12 @@ export const KanjiAirWritingModal: React.FC<KanjiAirWritingModalProps> = ({
               <span>{fps} FPS</span>
             </div>
 
-            {/* Nút đóng */}
+            {/* Nút đóng (sm+) */}
             <button
               onClick={onClose}
-              className="p-2 text-nibi hover:text-sumi hover:bg-kamenozoki rounded-xl transition cursor-pointer ml-1"
+              className="hidden sm:inline-flex p-2 text-nibi hover:text-sumi hover:bg-kamenozoki rounded-xl transition cursor-pointer ml-1"
               title="Đóng"
+              aria-label="Đóng"
             >
               <X className="w-5 h-5" />
             </button>

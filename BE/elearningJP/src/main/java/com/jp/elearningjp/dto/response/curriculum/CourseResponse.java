@@ -6,6 +6,7 @@ import lombok.*;
 import lombok.experimental.FieldDefaults;
 
 import java.time.Instant;
+import java.util.List;
 
 @Data
 @Builder
@@ -39,5 +40,7 @@ public class CourseResponse {
     Integer totalLessons;
     /** Số học viên đang đăng ký (bỏ đăng ký / tài khoản đã xóa) */
     Long totalEnrollments;
+    /** Tên giáo viên phụ trách (course_teachers, tài khoản chưa bị xóa); rỗng khi chưa giao giáo viên. */
+    List<String> teacherNames;
     Instant createdAt;
 }

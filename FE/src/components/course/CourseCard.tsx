@@ -1,10 +1,13 @@
 import React from 'react'
 import { Link } from 'react-router-dom'
+import { Tooltip } from 'antd'
 import { BookOpen, Users, GraduationCap, Crown, Lock } from 'lucide-react'
 import type { CourseSummary } from '@/types'
 import { JLPT_LEVEL_BADGE } from '@/utils/jlpt'
 import { useAuthStore, useSubscriptionStore } from '@/stores'
 import { canPreviewCourse } from '@/utils/roles'
+import { getTeacherDisplay } from '@/utils/courseTeachers'
+import { cn } from '@/utils/cn'
 
 interface CourseCardProps {
   course: CourseSummary
@@ -36,6 +39,7 @@ export const CourseCard: React.FC<CourseCardProps> = ({
   const isLocked = course.isPremium && !isUserPro && !canPreviewCourse(user, (course as any)?.canManage)
 
   const target = to ?? `/courses/${course.id}`
+  const teacher = getTeacherDisplay(course.teacherNames)
   const statusLabel = course.published
     ? course.archivedAt
       ? 'Đã lưu trữ'
@@ -115,29 +119,43 @@ export const CourseCard: React.FC<CourseCardProps> = ({
           )}
         </div>
 
-        <div className="pt-4 mt-4 border-t border-suna/60 flex items-center justify-between gap-3 text-xs">
+        <div className="pt-4 mt-4 border-t border-suna/60 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-xs">
           <div className="flex items-center gap-3 text-nibi">
-            <span className="inline-flex items-center gap-1" title="Số bài học">
-              <BookOpen className="w-3.5 h-3.5 text-ai" />
-              <strong className="text-sumi font-bold">
-                {course.totalLessons ?? 0}
-              </strong>{' '}
-              bài
-            </span>
-            {course.totalEnrollments != null && (
-              <span className="inline-flex items-center gap-1" title="Học viên">
-                <Users className="w-3.5 h-3.5 text-nibi" />
+            <Tooltip title="Số bài học" placement="bottom">
+              <span className="inline-flex items-center gap-1 cursor-default">
+                <BookOpen className="w-3.5 h-3.5 text-ai" />
                 <strong className="text-sumi font-bold">
-                  {course.totalEnrollments}
-                </strong>
+                  {course.totalLessons ?? 0}
+                </strong>{' '}
+                bài
               </span>
+            </Tooltip>
+            {course.totalEnrollments != null && (
+              <Tooltip title="Học viên" placement="bottom">
+                <span className="inline-flex items-center gap-1 cursor-default">
+                  <Users className="w-3.5 h-3.5 text-nibi" />
+                  <strong className="text-sumi font-bold">
+                    {course.totalEnrollments}
+                  </strong>
+                </span>
+              </Tooltip>
             )}
           </div>
-          {course.createdByName && (
-            <span className="inline-flex items-center gap-1 text-nibi truncate max-w-[120px]">
-              <GraduationCap className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{course.createdByName}</span>
-            </span>
+          {teacher.shortLabel && (
+            // Tooltip antd (cùng kiểu tooltip "Token AI") thay cho title mặc định của trình duyệt
+            <Tooltip title={`Giáo viên: ${teacher.fullLabel}`} placement="bottom">
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 text-nibi cursor-default',
+                  // "N giáo viên" ngắn → không cho co (tránh "2 g…"); tên 1 giáo viên dài thì được cắt
+                  teacher.names.length > 1 ? 'shrink-0 whitespace-nowrap' : 'min-w-0 max-w-[140px]',
+                )}
+              >
+                <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+                {/* 1 giáo viên → tên; nhiều giáo viên → "N giáo viên" (rê chuột xem đủ tên) */}
+                <span className="truncate">{teacher.shortLabel}</span>
+              </span>
+            </Tooltip>
           )}
         </div>
 

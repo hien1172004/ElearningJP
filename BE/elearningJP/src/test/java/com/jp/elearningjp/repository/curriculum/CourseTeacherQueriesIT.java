@@ -152,6 +152,17 @@ class CourseTeacherQueriesIT {
     }
 
     @Test
+    void teacherNamesByCourseIds_groupsPerCourse_skipsDeletedTeachers() {
+        jdbc.update("UPDATE users SET full_name = 'Giáo viên A' WHERE id = ?", teacherA);
+        jdbc.update("UPDATE users SET full_name = 'Giáo viên B', deleted = true WHERE id = ?", teacherB);
+
+        assertThat(courseTeacherRepository.findTeacherNamesByCourseIds(java.util.List.of(assignedCourse, otherCourse)))
+                .extracting(CourseTeacherRepository.CourseTeacherName::getCourseId,
+                        CourseTeacherRepository.CourseTeacherName::getFullName)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(assignedCourse, "Giáo viên A"));
+    }
+
+    @Test
     void duplicateAssignment_rejectedByUniqueConstraint() {
         assertThatThrownBy(() -> assign(assignedCourse, teacherA))
                 .isInstanceOf(DataIntegrityViolationException.class);

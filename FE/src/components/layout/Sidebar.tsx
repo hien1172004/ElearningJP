@@ -8,7 +8,6 @@ import {
   Bookmark,
   Home,
   BarChart3,
-  X,
   Award,
   FileText,
   Mic,
@@ -21,7 +20,6 @@ import {
   ArrowLeftRight,
 } from 'lucide-react'
 import { Tooltip } from 'antd'
-import { BrandLogo } from '@/components/common/BrandLogo'
 import { useAuthStore, useSidebarStore } from '@/stores'
 import { isAdmin, isTeacherOrAdmin } from '@/utils/roles'
 import { cn } from '@/utils/cn'
@@ -174,16 +172,21 @@ const adminNav: NavItem[] = [
 // Hooks
 // ============================================================================
 
-/** Trả về true nếu viewport <= 768px. SSR-safe. */
+// Khớp đúng breakpoint `md` của Tailwind (min-width: 48rem = 768px): mobile là < 768px.
+// Trước đây dùng `max-width: 768px` nên tại đúng 768px vừa là "mobile" (drawer ẩn)
+// vừa là `md` (nút hamburger `md:hidden` bị ẩn) → không mở được sidebar.
+const MOBILE_QUERY = '(width < 48rem)'
+
+/** Trả về true nếu viewport < 768px (dưới breakpoint `md`). SSR-safe. */
 function useIsMobile(): boolean {
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false
-    return window.matchMedia('(max-width: 768px)').matches
+    return window.matchMedia(MOBILE_QUERY).matches
   })
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const mql = window.matchMedia('(max-width: 768px)')
+    const mql = window.matchMedia(MOBILE_QUERY)
     const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches)
     mql.addEventListener('change', handler)
     // Đồng bộ lại ngay để khớp với viewport hiện tại (state khởi tạo có thể
@@ -275,16 +278,16 @@ export const Sidebar: React.FC = () => {
   // Khoá scroll body khi drawer mobile mở
   useBodyScrollLock(isMobile && mobileOpen)
 
-  // Trên mobile: full-height drawer bắt đầu từ top=0
-  // Trên desktop: bắt đầu từ dưới header (top = --topbar-h)
+  // Cả mobile lẫn desktop: sidebar bắt đầu từ dưới header (top = --topbar-h).
+  // Trên mobile, nút mở/đóng drawer nằm ở TopBar nên drawer không cần header riêng.
   const sidebarClasses = cn(
     'flex flex-col bg-surface border-r border-gray-200 z-40',
     'transition-[width,transform] duration-300 ease-in-out',
     'fixed left-0',
     isMobile
       ? cn(
-          'inset-y-0',
-          'w-72',
+          'top-(--topbar-h) bottom-0',
+          'w-72 max-w-[85vw]',
           mobileOpen ? 'translate-x-0' : '-translate-x-full',
         )
       : cn(
@@ -321,7 +324,7 @@ export const Sidebar: React.FC = () => {
         <div
           onClick={closeMobile}
           className={cn(
-            'fixed inset-0 bg-black/40 z-30 md:hidden transition-opacity duration-300',
+            'fixed inset-x-0 bottom-0 top-(--topbar-h) bg-black/40 z-30 md:hidden transition-opacity duration-300',
             mobileOpen ? 'opacity-100' : 'opacity-0 pointer-events-none',
           )}
           aria-hidden="true"
@@ -329,24 +332,6 @@ export const Sidebar: React.FC = () => {
       )}
 
       <aside className={sidebarClasses} aria-label="Sidebar chính">
-        {/* Top của sidebar — chỉ hiện trên mobile (chứa logo + nút đóng) */}
-        {isMobile && (
-          <div className="relative flex items-center h-14 border-b border-gray-200 shrink-0 px-4">
-            <BrandLogo size="md" onClick={closeMobile} />
-            <button
-              type="button"
-              onClick={closeMobile}
-              aria-label="Đóng menu"
-              className={cn(
-                'absolute top-2 right-2 inline-flex items-center justify-center',
-                'w-9 h-9 rounded-md text-gray-500 hover:text-rose-600 hover:bg-rose-50 transition',
-              )}
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        )}
-
         {/* ===================== Nav items ===================== */}
         <nav className="flex-1 overflow-y-auto py-3 px-3 flex flex-col justify-between">
           <div className="space-y-1">

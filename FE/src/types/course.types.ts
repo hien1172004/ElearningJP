@@ -38,6 +38,8 @@ export interface CourseSummary {
   createdByName?: string
   totalLessons?: number
   totalEnrollments?: number
+  /** Tên giáo viên phụ trách (course_teachers); rỗng khi khóa chưa được giao giáo viên. */
+  teacherNames?: string[]
   createdAt?: string
   updatedAt?: string
   archivedAt?: string | null
