@@ -5,6 +5,7 @@ import com.jp.elearningjp.entity.curriculum.Course;
 import com.jp.elearningjp.mapper.CourseMapper;
 import com.jp.elearningjp.repository.curriculum.CourseEnrollmentRepository;
 import com.jp.elearningjp.repository.curriculum.CourseRepository;
+import com.jp.elearningjp.repository.curriculum.CourseTeacherRepository;
 import com.jp.elearningjp.repository.curriculum.LessonRepository;
 import com.jp.elearningjp.shared.response.PageResponse;
 import com.jp.elearningjp.shared.util.CurrentUserService;
@@ -47,6 +48,7 @@ class CourseAdminListTest {
     @Mock CurrentUserService currentUserService;
 
     @org.mockito.Mock com.jp.elearningjp.repository.curriculum.LessonReviewRequestRepository lessonReviewRequestRepository;
+    @Mock CourseTeacherRepository courseTeacherRepository;
     @InjectMocks CourseService courseService;
 
     private static Course course(long id) {
@@ -132,6 +134,33 @@ class CourseAdminListTest {
         assertThat(res.getItems()).extracting(CourseResponse::getTotalEnrollments).containsExactly(3L, 0L);
         verify(enrollmentRepository).countActiveByCourseIds(List.of(1L, 2L));
         verify(enrollmentRepository, never()).countActiveByCourseId(anyLong());
+    }
+
+    private static CourseTeacherRepository.CourseTeacherName teacherName(long courseId, String fullName) {
+        return new CourseTeacherRepository.CourseTeacherName() {
+            @Override public Long getCourseId() { return courseId; }
+            @Override public String getFullName() { return fullName; }
+        };
+    }
+
+    @Test
+    void list_includesTeacherNames_fromOneBatchQuery() {
+        // Bug cũ: thẻ khóa học đọc createdByName nhưng API danh sách không trả → không bao giờ hiện giáo viên
+        when(currentUserService.isAdmin()).thenReturn(true);
+        when(courseRepository.findByDeletedFalse(any(Pageable.class)))
+                .thenAnswer(inv -> new PageImpl<>(List.of(course(1), course(2)), inv.getArgument(0), 2));
+        when(courseMapper.toCourseResponse(any(Course.class))).thenAnswer(inv -> new CourseResponse());
+        when(courseTeacherRepository.findTeacherNamesByCourseIds(List.of(1L, 2L))).thenReturn(List.of(
+                teacherName(1L, "Tanaka"),
+                teacherName(1L, "  "),
+                teacherName(1L, " Suzuki "))); // khóa 2 chưa giao giáo viên
+
+        PageResponse<CourseResponse> res = courseService.getAllCoursesForAdmin(1, 10);
+
+        assertThat(res.getItems()).extracting(CourseResponse::getTeacherNames)
+                .containsExactly(List.of("Tanaka", "Suzuki"), List.of());
+        verify(courseTeacherRepository).findTeacherNamesByCourseIds(List.of(1L, 2L));
+        verify(courseTeacherRepository, never()).findByCourseIdWithTeacher(anyLong());
     }
 
     @Test

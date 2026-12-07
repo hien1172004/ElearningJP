@@ -14,8 +14,12 @@ public interface CourseMapper {
 
     Course toCourseEntity(CourseCreateRequest request);
 
+    // teacherNames lấy từ course_teachers trong CourseService (gom theo trang)
+    @Mapping(target = "teacherNames", ignore = true)
     CourseResponse toCourseResponse(Course course);
 
+    // teacherNames lấy từ course_teachers trong CourseService
+    @Mapping(target = "teacherNames", ignore = true)
     CourseDetailResponse toCourseDetailResponse(Course course);
 
     // version do VersionCheck kiểm tra, không bao giờ chép từ request vào entity (@Version)
