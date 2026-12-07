@@ -50,12 +50,14 @@ export const CourseProgressBar: React.FC<CourseProgressBarProps> = ({
           railColor="rgba(0,0,0,0.06)"
           size={antdSizeMap[size]}
           showInfo={false}
-          className="!w-32 md:!w-40"
+          // Mobile: thanh giãn theo chiều ngang còn lại (tối thiểu 100px) để không bị text bên cạnh bóp thành chấm.
+          // sm+: giữ độ rộng cố định như trước.
+          className="!flex-1 !min-w-[100px] sm:!flex-none sm:!w-32 md:!w-40"
         />
       </Tooltip>
       {showText && (
         <div
-          className={`flex items-center gap-1.5 font-bold text-indigo-700 ${sizeMap[size].fontSize}`}
+          className={`flex items-center gap-1.5 shrink-0 whitespace-nowrap font-bold text-indigo-700 ${sizeMap[size].fontSize}`}
         >
           {isComplete && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
           <span>{safe}%</span>

@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { Users, BookOpen, GraduationCap, ArrowRight, LogIn, Award, FileCheck, Clock, Crown } from 'lucide-react'
-import { Button as AntdButton } from 'antd'
+import { Button as AntdButton, Tooltip } from 'antd'
 import { PageHeader, LoadingState, BackButton } from '@/components/common'
 import { CourseContentUpdateNotice, LessonOutlineList } from '@/components/course'
 import { CourseProgressBar } from '@/components/common'
 import { useCourseDetail, useEnrollCourse, useMyEnrollments } from '@/hooks'
 import { useAuthStore, useSubscriptionStore } from '@/stores'
-import { toSlug } from '@/utils'
+import { getTeacherDisplay, toSlug } from '@/utils'
+import { cn } from '@/utils/cn'
 import { canPreviewCourse } from '@/utils/roles'
 import { LESSON_FROM_COURSE_STATE } from '@/utils/lessonNav'
 import { examService } from '@/services/exam.service'
@@ -59,6 +60,9 @@ export const CourseDetailPage: React.FC = () => {
 
   const firstLesson = course.lessons?.[0]
   const lessons = course.lessons ?? []
+  // Giáo viên phụ trách: 1 người → tên trong ô thống kê; nhiều người → ô hiện số lượng,
+  // đủ tên liệt kê ở dòng "Giáo viên phụ trách" bên dưới. Chưa có giáo viên → ẩn hẳn ô (không hiện "—").
+  const { names: teacherNames, fullLabel: teacherLabel } = getTeacherDisplay(course.teacherNames)
 
   return (
     <div className="max-w-5xl mx-auto px-3 sm:px-4 space-y-4 pb-12">
@@ -79,14 +83,17 @@ export const CourseDetailPage: React.FC = () => {
           </div>
         }
         subtitle={
-          // Mô tả dài → chỉ hiện tối đa 2 dòng, rê chuột để xem đầy đủ
-          <span
-            className="block max-w-3xl line-clamp-2"
+          // Mô tả dài → chỉ hiện tối đa 2 dòng, rê chuột để xem đầy đủ (Tooltip antd, rộng hơn mặc định)
+          <Tooltip
             title={course.description || undefined}
+            placement="bottomLeft"
+            styles={{ root: { maxWidth: 'min(480px, calc(100vw - 24px))' } }}
           >
-            {course.description ||
-              `Khóa học tiếng Nhật cấp độ ${course.jlptLevel} dành cho người học.`}
-          </span>
+            <span className="block max-w-3xl line-clamp-2">
+              {course.description ||
+                `Khóa học tiếng Nhật cấp độ ${course.jlptLevel} dành cho người học.`}
+            </span>
+          </Tooltip>
         }
         variant="indigo"
         actions={
@@ -135,8 +142,14 @@ export const CourseDetailPage: React.FC = () => {
       />
 
       <div className="space-y-6">
-        {/* Stats + Progress */}
-        <div className="bg-surface rounded-2xl border border-suna/90 shadow-2xs p-6 grid grid-cols-2 sm:grid-cols-4 gap-4">
+        {/* Stats tổng quan — tiến độ hiển thị riêng ở khối "Tiến độ học tập" bên dưới */}
+        <div
+          className={cn(
+            'bg-surface rounded-2xl border border-suna/90 shadow-2xs p-6 grid gap-4',
+            // 3 ô khi chưa có giáo viên → luôn 3 cột để không lẻ cột trên mobile
+            teacherLabel ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3',
+          )}
+        >
           <div className="text-center">
             <p className="text-2xl font-black text-ai">{course.jlptLevel}</p>
             <p className="text-xs text-nibi mt-1">Cấp độ</p>
@@ -155,28 +168,37 @@ export const CourseDetailPage: React.FC = () => {
             </p>
             <p className="text-xs text-nibi mt-1">Học viên</p>
           </div>
-          <div className="text-center">
-            {isEnrolled && course.progressPercent != null ? (
-              <CourseProgressBar
-                percent={course.progressPercent}
-                completedLessons={course.completedLessonsCount}
-                totalLessons={course.totalLessons ?? lessons.length}
-                size="sm"
-              />
-            ) : (
-              <>
-                <p className="text-2xl font-black text-gray-900 flex items-center justify-center gap-1">
-                  <GraduationCap className="w-5 h-5" />
-                  {course.createdByName ?? '—'}
-                </p>
+          {teacherLabel && (
+            // Tooltip antd (cùng kiểu tooltip "Token AI") thay cho title mặc định của trình duyệt
+            <Tooltip title={`Giáo viên: ${teacherLabel}`} placement="bottom">
+              <div className="text-center min-w-0 cursor-default">
+                {teacherNames.length > 1 ? (
+                  // Nhiều giáo viên: ô chỉ đếm số lượng (đồng bộ với Bài học / Học viên), tên liệt kê ở dòng dưới
+                  <p className="text-2xl font-black text-gray-900 flex items-center justify-center gap-1">
+                    <GraduationCap className="w-5 h-5 shrink-0" />
+                    {teacherNames.length}
+                  </p>
+                ) : (
+                  <p className="min-h-8 text-base sm:text-xl font-black text-gray-900 flex items-center justify-center gap-1 min-w-0">
+                    <GraduationCap className="w-5 h-5 shrink-0" />
+                    <span className="line-clamp-2 break-words leading-tight">{teacherLabel}</span>
+                  </p>
+                )}
                 <p className="text-xs text-gray-500 mt-1">Giáo viên</p>
-              </>
-            )}
-          </div>
+              </div>
+            </Tooltip>
+          )}
+
+          {teacherNames.length > 1 && (
+            <p className="col-span-full border-t border-suna/70 pt-3 text-xs sm:text-sm text-nibi text-center leading-relaxed">
+              Giáo viên phụ trách:{' '}
+              <span className="font-semibold text-sumi break-words">{teacherLabel}</span>
+            </p>
+          )}
         </div>
 
         {isEnrolled && (
-          <div className="bg-indigo-50/60 rounded-md border border-indigo-200/80 p-5 flex items-center justify-between gap-4">
+          <div className="bg-indigo-50/60 rounded-md border border-indigo-200/80 p-5 flex flex-col items-stretch sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
             <div>
               <p className="font-bold text-indigo-800">Tiến độ học tập</p>
               <p className="text-sm text-indigo-600 mt-0.5">
@@ -187,6 +209,7 @@ export const CourseDetailPage: React.FC = () => {
               percent={course.progressPercent ?? 0}
               completedLessons={course.completedLessonsCount}
               totalLessons={course.totalLessons ?? lessons.length}
+              className="w-full sm:w-auto"
             />
           </div>
         )}
