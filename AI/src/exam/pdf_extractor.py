@@ -47,7 +47,8 @@ class PDFExtractor:
                 with open(filepath, "wb") as f:
                     f.write(image_bytes)
 
-                url = f"http://localhost:8000/static/extracted_images/{filename}"
+                img_base = (os.environ.get("APP_IMAGE_BASE_URL") or "").strip().rstrip("/") or f"{(os.environ.get('AI_PUBLIC_URL') or '').strip().rstrip('/') or 'http://localhost:8000'}/static/extracted_images"
+                url = f"{img_base}/{filename}"
 
                 extracted_images.append({
                     "page": page_index + 1,

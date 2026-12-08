@@ -2,6 +2,7 @@ package com.jp.elearningjp.config;
 
 import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
@@ -54,11 +55,21 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     private final WebSocketAuthInterceptor webSocketAuthInterceptor;
     private final WebSocketSessionExpiryEnforcer sessionExpiryEnforcer;
 
+    @Value("${app.cors.allowed-origins:}")
+    private String corsAllowedOrigins;
+
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
+        java.util.List<String> origins = new java.util.ArrayList<>(java.util.List.of(ALLOWED_ORIGIN_PATTERNS));
+        if (corsAllowedOrigins != null && !corsAllowedOrigins.isBlank()) {
+            java.util.Arrays.stream(corsAllowedOrigins.split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .forEach(origins::add);
+        }
         // KHÔNG gọi .withSockJS() — FE dùng raw WebSocket.
         registry.addEndpoint("/ws")
-                .setAllowedOriginPatterns(ALLOWED_ORIGIN_PATTERNS);
+                .setAllowedOriginPatterns(origins.toArray(String[]::new));
     }
 
     @Override

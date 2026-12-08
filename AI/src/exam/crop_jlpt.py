@@ -582,8 +582,14 @@ def apply_manifest_to_questions(
     if not manifest or not questions:
         return questions
 
+    base_image_url = (base_image_url or "").strip().rstrip("/")
     if not base_image_url:
-        base_image_url = os.environ.get("APP_IMAGE_BASE_URL", "http://localhost:8000/static/extracted_images")
+        explicit = (os.environ.get("APP_IMAGE_BASE_URL") or "").strip().rstrip("/")
+        if explicit:
+            base_image_url = explicit
+        else:
+            public_base = (os.environ.get("AI_PUBLIC_URL") or "").strip().rstrip("/") or "http://localhost:8000"
+            base_image_url = f"{public_base}/static/extracted_images"
 
     flat_manifest = []
     for m in manifest:

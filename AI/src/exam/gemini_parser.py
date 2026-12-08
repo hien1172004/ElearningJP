@@ -1113,7 +1113,8 @@ Trả về JSON duy nhất theo format schema mẫu:
                                 c_filename = f"visual_page_{p_num}_q_{q_id}.png"
                                 c_path = os.path.join(extracted_images_dir, c_filename)
                                 cropped.save(c_path, "PNG")
-                                q["image_url"] = f"http://localhost:8000/static/extracted_images/{c_filename}"
+                                img_base = (os.environ.get("APP_IMAGE_BASE_URL") or "").strip().rstrip("/") or f"{(os.environ.get('AI_PUBLIC_URL') or '').strip().rstrip('/') or 'http://localhost:8000'}/static/extracted_images"
+                                q["image_url"] = f"{img_base}/{c_filename}"
                                 q["has_visual"] = True
                                 logger.info(f"🖼️ [LISTENING] Đã crop tranh câu {q_id} từ trang {p_num} bằng image_box: {q['image_url']}")
                         except Exception as e:
@@ -2369,7 +2370,8 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa hoặc h
                     with open(filepath, "wb") as f:
                         f.write(image_bytes)
 
-                    url = f"http://localhost:8000/static/extracted_images/{filename}"
+                    img_base = (os.environ.get("APP_IMAGE_BASE_URL") or "").strip().rstrip("/") or f"{(os.environ.get('AI_PUBLIC_URL') or '').strip().rstrip('/') or 'http://localhost:8000'}/static/extracted_images"
+                    url = f"{img_base}/{filename}"
                     extracted.append({
                         "page": page_idx + 1,
                         "filename": filename,
