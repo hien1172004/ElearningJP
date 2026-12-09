@@ -1,19 +1,15 @@
-# Stage 1: Build Stage
-FROM eclipse-temurin:21-jdk-alpine AS builder
+# Stage 1: Build Stage (dùng image có sẵn Maven để không phụ thuộc .mvn/wrapper bị gitignore)
+FROM maven:3.9-eclipse-temurin-21-alpine AS builder
 
 WORKDIR /app
 
-# Copy Maven wrapper and configuration
-COPY .mvn/ .mvn
-COPY mvnw pom.xml ./
-RUN tr -d '\r' < mvnw > mvnw_unix && mv mvnw_unix mvnw && chmod +x mvnw
-
 # Pre-fetch dependencies for layer caching
-RUN ./mvnw dependency:go-offline -B
+COPY pom.xml ./
+RUN mvn -B dependency:go-offline
 
 # Copy application source code and build
 COPY src ./src
-RUN ./mvnw clean package -DskipTests
+RUN mvn -B clean package -DskipTests
 
 # Stage 2: Production Runtime Stage
 FROM eclipse-temurin:21-jdk-alpine AS runner

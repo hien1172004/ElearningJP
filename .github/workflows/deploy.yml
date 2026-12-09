@@ -104,7 +104,7 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - run: chmod +x mvnw && ./mvnw -B test-compile
+      - run: mvn -B test-compile
 
   ci-ai:
     needs: detect-changes
@@ -118,7 +118,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install --no-cache-dir pytest fastapi httpx pydantic numpy pillow python-multipart
+      - run: pip install --no-cache-dir pytest fastapi httpx pydantic numpy pillow python-multipart python-dotenv
       - run: python -m pytest tests/test_auth.py tests/test_stroke_evaluator.py -v
 
   # ------------------------------------------------------------------
