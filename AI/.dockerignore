@@ -1,0 +1,29 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Python caches & tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+scratch/
+notebooks/
+scripts/
+
+# Runtime generated / bulky unused files
+cache/
+extracted_audio/
+extracted_images/
+data/update_enriched_breakdown.sql
+data/training_history.csv
+data/benchmark_report.json
+fetch_component_definitions.py
+generate_enriched_sql.py
+AI_PROMPT_TEMPLATE.md
+
+# Git & IDE
+.git/
+.idea/
+.vscode/

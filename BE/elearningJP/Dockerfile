@@ -35,8 +35,8 @@ EXPOSE 8080
 ENV SPRING_PROFILES_ACTIVE=dev \
     JAVA_OPTS="-Xms256m -Xmx512m -XX:+UseG1GC"
 
-# Healthcheck
-HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/v3/api-docs || exit 1
+# Healthcheck (dùng Actuator /actuator/health để hoạt động ngay cả khi tắt Swagger ở production)
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider "http://localhost:${PORT:-8080}/actuator/health" || exit 1
 
-ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar app.jar"]
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]

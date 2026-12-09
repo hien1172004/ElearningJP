@@ -1,0 +1,29 @@
+{$DOMAIN} {
+    encode zstd gzip
+
+    # Khớp giới hạn upload 50MB của Spring Boot + dư thêm overhead multipart
+    request_body {
+        max_size 60MB
+    }
+
+    # Backend REST API
+    handle /api/* {
+        reverse_proxy backend:8080
+    }
+
+    # Backend WebSocket STOMP (chỉ khớp /ws và /ws/* để không trùng route SPA)
+    @ws path /ws /ws/*
+    handle @ws {
+        reverse_proxy backend:8080
+    }
+
+    # AI Service (cắt prefix /ai trước khi chuyển vào FastAPI)
+    handle_path /ai/* {
+        reverse_proxy ai:7860
+    }
+
+    # Frontend React SPA (Nginx)
+    handle {
+        reverse_proxy frontend:80
+    }
+}
