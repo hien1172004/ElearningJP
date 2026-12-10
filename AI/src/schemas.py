@@ -130,3 +130,16 @@ class KanjiListItem(BaseModel):
 class KanjiListResponse(BaseModel):
     total: int = Field(..., description="Tổng số ký tự trả về")
     items: List[KanjiListItem] = Field(default_factory=list, description="Danh sách ký tự")
+
+
+class OcrLineItem(BaseModel):
+    text: str
+    confidence: float
+
+
+class ImageOcrResponse(BaseModel):
+    success: bool
+    full_text: str = ""
+    lines: List[OcrLineItem] = Field(default_factory=list)
+    candidates: List[str] = Field(default_factory=list)
+    message: Optional[str] = None

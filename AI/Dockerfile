@@ -29,7 +29,8 @@ WORKDIR /home/user/app
 # Cài Python dependencies trước để tận dụng Docker layer cache
 COPY --chown=user:user requirements.txt ./
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+    pip install --no-cache-dir -r requirements.txt && \
+    python -c "from rapidocr import RapidOCR, LangRec; RapidOCR(params={'Rec.lang_type': LangRec.JAPAN})"
 
 # Copy mã nguồn, mô hình nhận dạng chữ viết tay và dữ liệu KanjiVG
 COPY --chown=user:user src ./src
