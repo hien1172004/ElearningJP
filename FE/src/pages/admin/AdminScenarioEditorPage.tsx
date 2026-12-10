@@ -467,7 +467,8 @@ export const AdminScenarioEditorPage: React.FC = () => {
             >
               <Switch />
             </Form.Item>
-            <Form.Item name="isPremium" label="Premium" valuePropName="checked">
+            {/* Ẩn vì kịch bản PRO chưa được áp dụng; vẫn giữ field để lưu không xóa mất cờ cũ */}
+            <Form.Item name="isPremium" valuePropName="checked" hidden>
               <Switch />
             </Form.Item>
           </div>

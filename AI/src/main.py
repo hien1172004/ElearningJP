@@ -26,10 +26,12 @@ try:
         StrokeAssessmentResponse,
         KanjiCharacterDetailResponse,
         KanjiListResponse,
+        ImageOcrResponse,
     )
     from .kanji_service import KanjiRecognitionService
     from .kanjivg_service import KanjiVGService
     from .stroke_evaluator import StrokeEvaluator
+    from .ocr_service import JapaneseOcrService, MAX_OCR_IMAGE_BYTES
     from .auth import require_staff, require_user
 except ImportError:
     try:
@@ -41,10 +43,12 @@ except ImportError:
             StrokeAssessmentResponse,
             KanjiCharacterDetailResponse,
             KanjiListResponse,
+            ImageOcrResponse,
         )
         from src.kanji_service import KanjiRecognitionService
         from src.kanjivg_service import KanjiVGService
         from src.stroke_evaluator import StrokeEvaluator
+        from src.ocr_service import JapaneseOcrService, MAX_OCR_IMAGE_BYTES
         from src.auth import require_staff, require_user
     except ImportError:
         from schemas import (
@@ -55,10 +59,12 @@ except ImportError:
             StrokeAssessmentResponse,
             KanjiCharacterDetailResponse,
             KanjiListResponse,
+            ImageOcrResponse,
         )
         from kanji_service import KanjiRecognitionService
         from kanjivg_service import KanjiVGService
         from stroke_evaluator import StrokeEvaluator
+        from ocr_service import JapaneseOcrService, MAX_OCR_IMAGE_BYTES
         from auth import require_staff, require_user
 
 logger = logging.getLogger("kanji_ai")
@@ -277,6 +283,35 @@ async def predict_base64_image(
     except Exception as e:
         logger.error(f"Lỗi khi giải mã base64: {e}")
         raise HTTPException(status_code=400, detail=f"Không thể xử lý chuỗi base64: {str(e)}")
+
+
+@app.post("/api/v1/ocr/image", response_model=ImageOcrResponse, tags=["Recognition"])
+async def ocr_japanese_image(file: UploadFile = File(...)):
+    """
+    Nhận diện chữ tiếng Nhật trong ảnh (chữ in, sách, ảnh chụp màn hình, nhiều từ/câu)
+    bằng RapidOCR (ONNX Runtime offline, không dùng Gemini).
+    """
+    if file.content_type and not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Vui lòng tải lên tệp hình ảnh hợp lệ (PNG, JPG, WEBP).")
+
+    contents = await file.read(MAX_OCR_IMAGE_BYTES + 1)
+    if not contents:
+        raise HTTPException(status_code=400, detail="File ảnh rỗng.")
+    if len(contents) > MAX_OCR_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Ảnh quá lớn (tối đa 5MB).")
+
+    from fastapi.concurrency import run_in_threadpool
+
+    try:
+        service = await run_in_threadpool(JapaneseOcrService.get_instance)
+        return await run_in_threadpool(service.recognize_bytes, contents)
+    except OverflowError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Lỗi OCR ảnh tiếng Nhật: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Không thể xử lý nhận diện ảnh lúc này.")
 
 
 # ==============================================================================

@@ -587,6 +587,7 @@ def apply_manifest_to_questions(
     if not manifest or not questions:
         return questions
 
+    base_image_url = (base_image_url or "").strip().rstrip("/")
     if not base_image_url:
         base_image_url = image_base_url()
 

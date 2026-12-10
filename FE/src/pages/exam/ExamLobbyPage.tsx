@@ -44,7 +44,7 @@ export const ExamLobbyPage: React.FC = () => {
 
   // Phân trang chuẩn Ant Design (mặc định 12 đề = lưới 3x4)
   const [currentPage, setCurrentPage] = useState<number>(1)
-  const [pageSize, setPageSize] = useState<number>(12)
+  const [pageSize, setPageSize] = useState<number>(10)
 
   const examsQuery = useQuery({
     queryKey: QUERY_KEYS.exam.published({ level: selectedLevel, page: currentPage, size: pageSize }),
@@ -444,7 +444,7 @@ export const ExamLobbyPage: React.FC = () => {
                       setCurrentPage(1)
                     }}
                     showSizeChanger={true}
-                    pageSizeOptions={['6', '12', '24', '48']}
+                    pageSizeOptions={['10', '20', '50']}
                     locale={{ items_per_page: '/ trang' }}
                   />
                 </div>

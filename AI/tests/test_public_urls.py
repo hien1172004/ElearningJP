@@ -12,13 +12,17 @@ class PublicUrlsTest(unittest.TestCase):
             self.assertEqual(audio_url("q.mp3"), "http://localhost:8000/static/extracted_audio/q.mp3")
 
     def test_uses_public_base_url_and_strips_trailing_slash(self):
-        with mock.patch.dict("os.environ", {"AI_PUBLIC_BASE_URL": "https://ai.example.com/"}, clear=True):
+        with mock.patch.dict("os.environ", {"AI_PUBLIC_URL": "https://ai.example.com/"}, clear=True):
             self.assertEqual(image_url("a.png"), "https://ai.example.com/static/extracted_images/a.png")
             self.assertEqual(audio_url("q.mp3"), "https://ai.example.com/static/extracted_audio/q.mp3")
 
+    def test_blank_public_url_falls_back_to_localhost(self):
+        with mock.patch.dict("os.environ", {"AI_PUBLIC_URL": "   "}, clear=True):
+            self.assertEqual(public_base_url(), "http://localhost:8000")
+
     def test_app_image_base_url_overrides_images_only(self):
         env = {
-            "AI_PUBLIC_BASE_URL": "https://ai.example.com",
+            "AI_PUBLIC_URL": "https://ai.example.com",
             "APP_IMAGE_BASE_URL": "https://cdn.example.com/img/",
         }
         with mock.patch.dict("os.environ", env, clear=True):

@@ -10,9 +10,11 @@ import com.jp.elearningjp.shared.enums.AiMessageRole;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -37,18 +39,21 @@ public class GeminiLlmClient implements LlmClient {
             "gemini-3.5-flash-lite",
             "gemini-2.5-flash",
             "gemini-3.5-flash",
-            "gemini-2.0-flash"
-    );
+            "gemini-2.0-flash");
 
     public GeminiLlmClient(
             @Value("${gemini.api-key:}") String apiKey,
             @Value("${gemini.model:gemini-3.5-flash-lite}") String model,
-            ObjectMapper objectMapper
-    ) {
+            ObjectMapper objectMapper) {
         this.apiKey = apiKey != null ? apiKey.trim() : "";
         this.model = (model != null && !model.isBlank()) ? model.trim() : "gemini-3.5-flash-lite";
         this.objectMapper = objectMapper;
-        this.restClient = RestClient.builder().build();
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(10));
+        requestFactory.setReadTimeout(Duration.ofSeconds(45));
+        this.restClient = RestClient.builder()
+                .requestFactory(requestFactory)
+                .build();
     }
 
     private List<String> getCandidateModels() {
@@ -88,11 +93,13 @@ public class GeminiLlmClient implements LlmClient {
                     return parsed;
                 }
             } catch (Exception e) {
-                log.warn("Model {} bị quá tải hoặc gặp sự cố ({}). Đang tự động thử model dự phòng tiếp theo...", currentModel, e.getMessage());
+                log.warn("Model {} bị quá tải hoặc gặp sự cố ({}). Đang tự động thử model dự phòng tiếp theo...",
+                        currentModel, e.getMessage());
             }
         }
 
-        // Nếu tất cả các model đều quá tải hoặc mất mạng quốc tế, trả về phản hồi fallback thông minh, không văng lỗi làm ngắt trải nghiệm học viên
+        // Nếu tất cả các model đều quá tải hoặc mất mạng quốc tế, trả về phản hồi
+        // fallback thông minh, không văng lỗi làm ngắt trải nghiệm học viên
         log.warn("Tất cả model Gemini đều không khả dụng. Trả về lượt thoại thông minh dự phòng.");
         return AiSpeakingResponse.builder()
                 .replyJa("はい、よく分かりました！そのことについて、もっと詳しく教えていただけますか？")
@@ -105,14 +112,14 @@ public class GeminiLlmClient implements LlmClient {
             LlmSpeakingPrompt prompt,
             Consumer<String> chunkConsumer,
             Consumer<AiSpeakingResponse> onComplete,
-            Consumer<Throwable> onError
-    ) {
+            Consumer<Throwable> onError) {
         try {
             // Lấy phản hồi chuẩn đã validate JSON từ Gemini
             AiSpeakingResponse response = generateResponse(prompt);
             String replyJa = response.getReplyJa();
 
-            // Stream từng cụm ký tự tiếng Nhật (progressive streaming) mô phỏng hội thoại trực tiếp
+            // Stream từng cụm ký tự tiếng Nhật (progressive streaming) mô phỏng hội thoại
+            // trực tiếp
             if (replyJa != null && !replyJa.isEmpty()) {
                 int chunkSize = 2; // Gửi 2 ký tự mỗi lượt
                 for (int i = 0; i < replyJa.length(); i += chunkSize) {
@@ -121,7 +128,8 @@ public class GeminiLlmClient implements LlmClient {
                     chunkConsumer.accept(piece);
                     try {
                         Thread.sleep(40); // 40ms delay tạo hiệu ứng gõ mượt mà
-                    } catch (InterruptedException ignored) {}
+                    } catch (InterruptedException ignored) {
+                    }
                 }
             }
 
@@ -149,16 +157,14 @@ public class GeminiLlmClient implements LlmClient {
                 String role = (msg.getRole() == AiMessageRole.USER) ? "user" : "model";
                 contents.add(Map.of(
                         "role", role,
-                        "parts", List.of(Map.of("text", msg.getTextJa()))
-                ));
+                        "parts", List.of(Map.of("text", msg.getTextJa()))));
             }
         }
 
         // Câu nói mới nhất của người học
         contents.add(Map.of(
                 "role", "user",
-                "parts", List.of(Map.of("text", prompt.getUserNewMessage()))
-        ));
+                "parts", List.of(Map.of("text", prompt.getUserNewMessage()))));
         payload.put("contents", contents);
 
         // Cấu hình sinh JSON
@@ -192,7 +198,8 @@ public class GeminiLlmClient implements LlmClient {
     }
 
     private String cleanJsonString(String raw) {
-        if (raw == null) return "{}";
+        if (raw == null)
+            return "{}";
         String trimmed = raw.trim();
 
         Matcher matcher = JSON_BLOCK_PATTERN.matcher(trimmed);
