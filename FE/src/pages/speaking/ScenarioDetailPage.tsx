@@ -21,8 +21,6 @@ import {
   ChevronRight,
   RotateCcw,
   Loader2,
-  Crown,
-  Lock,
 } from 'lucide-react'
 import { speakingService } from '@/services/speaking.service'
 import { FuriganaText } from '@/components/speaking/FuriganaText'
@@ -30,10 +28,6 @@ import { useSpeechRecognition } from '@/hooks/useSpeechRecognition'
 import { getBestJapaneseVoice } from '@/utils'
 import type { AiScenario, SampleDialogueLine, ScenarioVocab } from '@/types/speaking.types'
 import { BackButton } from '@/components/common'
-import { useAuthStore, useSubscriptionStore } from '@/stores'
-import { useAuthModalStore } from '@/stores/useAuthModalStore'
-import { emitPaywallTrigger } from '@/utils/paywallEvents'
-import { isTeacherOrAdmin } from '@/utils/roles'
 
 type ActiveTab = 'dialogue' | 'vocabulary' | 'grammar' | 'tips'
 
@@ -45,12 +39,6 @@ export const ScenarioDetailPage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true)
   const [activeTab, setActiveTab] = useState<ActiveTab>('dialogue')
   const [isStartingSession, setIsStartingSession] = useState<boolean>(false)
-
-  const user = useAuthStore((s) => s.user)
-  const openLogin = useAuthModalStore((s) => s.openLogin)
-  const isProStore = useSubscriptionStore((s) => s.isPro)
-  // Khớp quy tắc BE: ADMIN / giáo viên được thử kịch bản PRO
-  const isLocked = Boolean(scenario?.isPremium) && !isProStore && !user?.isPro && !isTeacherOrAdmin(user)
 
   // Tab Hội thoại states
   const [hideDialogue, setHideDialogue] = useState<boolean>(false)
@@ -136,11 +124,6 @@ export const ScenarioDetailPage: React.FC = () => {
   // Bắt đầu luyện nói với AI
   const handleStartPractice = async () => {
     if (!scenario || isStartingSession) return
-    if (isLocked) {
-      if (user) emitPaywallTrigger({ reason: 'Kịch bản này dành cho hội viên PRO' })
-      else openLogin()
-      return
-    }
     try {
       setIsStartingSession(true)
       const session = await speakingService.createSession({
@@ -416,12 +399,6 @@ export const ScenarioDetailPage: React.FC = () => {
             <h1 className="text-sm sm:text-base font-bold text-slate-800 truncate">
               {scenario.title}
             </h1>
-            {scenario.isPremium && (
-              <span className="inline-flex shrink-0 items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-500 text-white">
-                <Crown className="w-3 h-3 fill-white" />
-                PRO
-              </span>
-            )}
           </div>
 
           <button
@@ -511,11 +488,6 @@ export const ScenarioDetailPage: React.FC = () => {
               >
                 {isStartingSession ? (
                   <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                ) : isLocked ? (
-                  <>
-                    <Lock className="w-4 h-4" />
-                    <span>Nâng cấp PRO để luyện nói</span>
-                  </>
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4 text-amber-300 fill-amber-300" />
