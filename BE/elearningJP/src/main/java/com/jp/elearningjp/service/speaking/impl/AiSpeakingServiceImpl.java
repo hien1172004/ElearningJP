@@ -29,6 +29,7 @@ import com.jp.elearningjp.service.speaking.LlmSpeakingPrompt;
 import com.jp.elearningjp.service.speaking.PromptBuilderService;
 import com.jp.elearningjp.service.speaking.TranslationService;
 import com.jp.elearningjp.service.speaking.mapper.AiSpeakingMapper;
+import com.jp.elearningjp.service.subscription.SubscriptionService;
 import com.jp.elearningjp.shared.enums.AiMessageRole;
 import com.jp.elearningjp.shared.enums.AiPracticeMode;
 import lombok.RequiredArgsConstructor;
@@ -64,6 +65,7 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
     private final AiSpeakingMapper speakingMapper;
     private final ObjectMapper objectMapper;
     private final PlatformTransactionManager transactionManager;
+    private final SubscriptionService subscriptionService;
 
     @Override
     @Transactional
@@ -234,10 +236,11 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
                                 updateCompletedTasks(s, aiResponse.getCompletedTaskIds());
                             }
 
-                            // Record daily token usage
+                            // Record actual LLM token usage for analytics, and deduct flat 100 tokens/turn from user wallet
                             int tokens = (aiResponse.getTokensUsed() != null && aiResponse.getTokensUsed() > 0)
                                     ? aiResponse.getTokensUsed() : 100;
                             usageRepository.recordUsage(userId, LocalDate.now(), tokens);
+                            subscriptionService.deductTokens(userId, 100);
 
                             return aiMsg;
                         });

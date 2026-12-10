@@ -6,10 +6,10 @@
 export const SCENARIO_TOPICS = [
   { id: 'COMMUNITY', name: 'Khám phá (cộng đồng)' },
   { id: 'FRIENDSHIP_CHATTING', name: 'Kết bạn & Trò chuyện' },
-  { id: 'LIVING_IN_JAPAN', name: 'Sống ở Nhật' },
-  { id: 'TRAVEL_TRANSPORT', name: 'Đi lại & Du lịch' },
-  { id: 'HELP_EMERGENCY', name: 'Lúc cần giúp đỡ' },
-  { id: 'DINING_SHOPPING', name: 'Đi ăn & Mua sắm' },
+  { id: 'LIVING_IN_JAPAN', name: 'Cuộc sống ở Nhật' },
+  { id: 'TRAVEL_TRANSPORT', name: 'Di chuyển & Du lịch' },
+  { id: 'HELP_EMERGENCY', name: 'Khi cần giúp đỡ' },
+  { id: 'DINING_SHOPPING', name: 'Ăn uống & Mua sắm' },
 ] as const
 
 export const scenarioTopicName = (topicId: string): string =>

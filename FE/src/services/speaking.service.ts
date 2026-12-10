@@ -1,6 +1,7 @@
 import { axiosClient } from './api/axiosClient'
 import { aiFetch } from './ai.service'
 import { storage } from '@/utils/storage'
+import { useSubscriptionStore } from '@/stores/useSubscriptionStore'
 import type { PageResponse } from '@/types/api.types'
 import type {
   AiScenario,
@@ -180,6 +181,8 @@ export const speakingService = {
                   callbacks.onChunk(event.chunk)
                 } else if (event.type === 'COMPLETE') {
                   callbacks.onComplete(event)
+                  // Cập nhật lại số dư Token AI trên TopBar ngay sau mỗi lượt hội thoại
+                  void useSubscriptionStore.getState().fetchWallet()
                 } else if (event.type === 'ERROR') {
                   callbacks.onError(new Error(event.errorMessage || 'Lỗi không xác định từ AI'))
                 }
