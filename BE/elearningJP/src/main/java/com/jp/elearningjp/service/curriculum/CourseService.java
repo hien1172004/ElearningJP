@@ -72,6 +72,7 @@ public class CourseService {
     ApplicationEventPublisher eventPublisher;
     com.jp.elearningjp.repository.curriculum.LessonReviewRequestRepository lessonReviewRequestRepository;
     com.jp.elearningjp.service.subscription.SubscriptionService subscriptionService;
+    CourseTeacherRepository courseTeacherRepository;
 
     private static final String DEFAULT_SLUG = "khoa-hoc";
 
@@ -331,6 +332,7 @@ public class CourseService {
                 response.setPublishedVersionAt(v.getCreatedAt());
             });
         }
+        response.setTeacherNames(findTeacherNames(courseId));
         response.setTotalLessons(outlineList.size());
         // Trước đây field này không được gán → trang quản lý / chi tiết khóa học luôn hiện 0 học viên
         response.setTotalEnrollments(enrollmentRepository.countActiveByCourseId(courseId));
@@ -339,6 +341,24 @@ public class CourseService {
         response.setLessons(outlineList);
 
         return response;
+    }
+
+    /**
+     * Tên giáo viên phụ trách khóa (course_teachers, đã JOIN FETCH teacher → không N+1 / lazy).
+     * Bỏ tài khoản đã xóa và tên rỗng; không lấy người tạo khóa (ADMIN) làm giáo viên.
+     */
+    private List<String> findTeacherNames(Long courseId) {
+        return courseTeacherRepository.findByCourseIdWithTeacher(courseId).stream()
+                .map(CourseTeacher::getTeacher)
+                .filter(teacher -> teacher != null && !teacher.isDeleted())
+                .map(User::getFullName)
+                .filter(CourseService::isPresentName)
+                .map(String::trim)
+                .toList();
+    }
+
+    private static boolean isPresentName(String name) {
+        return name != null && !name.isBlank();
     }
 
     /**
@@ -531,6 +551,14 @@ public class CourseService {
                         .collect(Collectors.toMap(
                                 CourseEnrollmentRepository.CourseEnrollmentCount::getCourseId,
                                 CourseEnrollmentRepository.CourseEnrollmentCount::getEnrollmentCount));
+        // Giáo viên phụ trách của cả trang trong 1 query (không N+1)
+        Map<Long, List<String>> teacherNames = courseIds.isEmpty()
+                ? Map.of()
+                : courseTeacherRepository.findTeacherNamesByCourseIds(courseIds).stream()
+                        .filter(row -> isPresentName(row.getFullName()))
+                        .collect(Collectors.groupingBy(
+                                CourseTeacherRepository.CourseTeacherName::getCourseId,
+                                Collectors.mapping(row -> row.getFullName().trim(), Collectors.toList())));
 
         List<CourseResponse> items = coursePage.getContent().stream()
                 .map(course -> {
@@ -543,6 +571,7 @@ public class CourseService {
                     }
                     response.setTotalLessons(lessonCounts.getOrDefault(course.getId(), 0L).intValue());
                     response.setTotalEnrollments(enrollmentCounts.getOrDefault(course.getId(), 0L));
+                    response.setTeacherNames(teacherNames.getOrDefault(course.getId(), List.of()));
                     if (!learnerCounts) {
                         response.setPendingLessonReviews(pendingReviews.getOrDefault(course.getId(), 0L));
                     }

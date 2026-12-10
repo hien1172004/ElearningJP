@@ -48,6 +48,13 @@ public class CourseDetailResponse {
     Long createdByUserId;
     String createdByName;
 
+    /**
+     * Tên giáo viên phụ trách (bảng course_teachers, tài khoản chưa bị xóa), theo thứ tự được giao.
+     * Rỗng khi khóa chưa được giao giáo viên — người tạo (ADMIN) không được tính là giáo viên.
+     * Chỉ trả tên, không trả email/SĐT vì endpoint chi tiết khóa học là public.
+     */
+    List<String> teacherNames;
+
     // Phân quyền & tiến độ
     // Lombok sinh getter isEnrolled() → Jackson mặc định đặt tên "enrolled"; FE đọc "isEnrolled"
     @JsonProperty("isEnrolled")

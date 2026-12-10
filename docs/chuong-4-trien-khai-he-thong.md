@@ -342,27 +342,29 @@ Frontend phân quyền bằng `ProtectedRoute`: các trang học tập dành cho
 
 ### 4.4.2. Kịch bản kiểm thử chức năng
 
-**Bảng 4.5.** Kịch bản kiểm thử (cột cuối do bạn điền sau khi chạy thật)
+**Bảng 4.5.** Kịch bản kiểm thử chức năng và kết quả (chạy ngày 30/11/2026 trên môi trường Docker cục bộ; "API thật" là gọi trực tiếp backend đang chạy, "kịch bản tự động" là test tích hợp trong `src/test/.../scenario`)
 
 | STT | Chức năng | Điều kiện / Bước thực hiện | Kết quả mong đợi | Kết quả thực tế |
 | --- | --- | --- | --- | --- |
-| 1 | Đăng ký | Email hợp lệ, mật khẩu đủ mạnh | Tạo tài khoản, đăng nhập được | **[ĐIỀN]** |
-| 2 | Đăng nhập sai nhiều lần | Nhập sai mật khẩu liên tiếp | Tài khoản bị khóa tạm 15 phút | **[ĐIỀN]** |
-| 3 | Giới hạn tần suất | Gửi quá nhiều yêu cầu đăng nhập/phút từ một IP | Bị từ chối tạm thời | **[ĐIỀN]** |
-| 4 | Đăng xuất | Dùng lại token sau khi đăng xuất | Bị từ chối (token trong blacklist) | **[ĐIỀN]** |
-| 5 | Phân quyền | Học viên mở `/admin/users` hoặc gọi API quản trị | Bị chặn (403 / chuyển hướng) | **[ĐIỀN]** |
-| 6 | Ghi danh và học bài | Ghi danh khóa, hoàn thành bài | Tiến độ cập nhật, cộng XP và streak | **[ĐIỀN]** |
-| 7 | SRS | Thêm thẻ, ôn với 4 mức đánh giá | Lịch ôn kế tiếp đúng quy tắc SM-2 | **[ĐIỀN]** |
-| 8 | Thi thử | Làm và nộp đề | Có điểm theo nhóm; đáp án đúng chỉ lộ sau khi nộp | **[ĐIỀN]** |
-| 9 | Nhận dạng chữ Hán | Vẽ một chữ rõ ràng | Chữ đúng nằm trong top-K dự đoán | **[ĐIỀN]** |
-| 10 | Chấm nét | Vẽ sai thứ tự nét | Báo nét sai/điểm thấp | **[ĐIỀN]** |
-| 11 | Luyện nói AI | Gửi tin nhắn trong kịch bản | Phản hồi truyền dần theo SSE, lưu lịch sử phiên | **[ĐIỀN]** |
-| 12 | Hạn mức tài khoản miễn phí | Xuất quá 10 từ/ngày | Bị chặn, gợi ý nâng cấp | **[ĐIỀN]** |
-| 13 | Thanh toán Premium | Tạo đơn, hoàn tất qua payOS | Webhook kích hoạt gói | **[ĐIỀN]** |
-| 14 | Soạn bài đồng thời | Hai giáo viên mở cùng bài | Khóa chỉnh sửa ngăn xung đột | **[ĐIỀN]** |
-| 15 | Duyệt khóa học | Giáo viên gửi duyệt, quản trị viên phê duyệt | Khóa xuất bản, giáo viên nhận thông báo | **[ĐIỀN]** |
-| 16 | Thông báo thời gian thực | Quản trị viên gửi broadcast | Học viên đang online nhận ngay | **[ĐIỀN]** |
-| 17 | Chống XSS | Nhập `<script>` vào nội dung bài/bình luận | Nội dung bị làm sạch, không thực thi | **[ĐIỀN]** |
+| 1 | Đăng ký | Email hợp lệ, mật khẩu đủ mạnh | Tạo tài khoản, đăng nhập được | **Đạt** (API thật): đăng ký 200, đăng nhập 200 (khoảng 90 ms), gọi `/users/me` bằng token trả 200. |
+| 2 | Đăng nhập sai nhiều lần | Nhập sai mật khẩu liên tiếp | Tài khoản bị khóa tạm 15 phút | **Đạt** (API thật): 5 lần sai đều trả 400 (mã 1005); lần thứ 6 dù nhập đúng mật khẩu vẫn bị từ chối 429 (mã 9002). |
+| 3 | Giới hạn tần suất | Gửi quá nhiều yêu cầu đăng nhập/phút từ một IP | Bị từ chối tạm thời | **Đạt** (API thật): từ yêu cầu thứ 21 trong cùng một phút trả 429, khớp ngưỡng 20 lần/phút/IP cấu hình trong `AuthService`. |
+| 4 | Đăng xuất | Dùng lại token sau khi đăng xuất | Bị từ chối (token trong blacklist) | **Đạt** (API thật): đăng xuất 200; dùng lại token trả 401 (mã 1009). |
+| 5 | Phân quyền | Học viên mở `/admin/users` hoặc gọi API quản trị | Bị chặn (403 / chuyển hướng) | **Đạt** (API thật): học viên gọi `/admin/dashboard/overview` và `/admin/scenarios` nhận 403; không đăng nhập nhận 401. Ngoài ra khóa/mở khóa tài khoản, đổi vai trò thu hồi token cũ được kiểm chứng bằng kịch bản tự động. |
+| 6 | Ghi danh và học bài | Ghi danh khóa, hoàn thành bài | Tiến độ cập nhật, cộng XP và streak | **Đạt một phần** (API thật + kịch bản tự động): ghi danh 201; bài có quiz chưa đạt điểm thì bấm hoàn thành bị từ chối 400 (mã 1402); làm quiz đạt 100% rồi hoàn thành thì tiến độ khóa 1/3 bài (33%), bấm hoàn thành lần hai không tính thêm. Tiến độ theo từ đã học, bảng xếp hạng được kiểm chứng ở kịch bản tự động `LearnToGamificationScenarioTest`. |
+| 7 | SRS | Thêm thẻ, ôn với 4 mức đánh giá | Lịch ôn kế tiếp đúng quy tắc SM-2 | **Đạt** (API thật): thẻ mới ôn AGAIN giữ khoảng cách 0 ngày, hệ số dễ (EF) 2,5 → 2,3; HARD hạ EF còn 2,16; GOOD liên tiếp đưa khoảng cách 0 → 1 → 6 ngày; EASY nâng 6 → 17 ngày và EF 2,16 → 2,26. |
+| 8 | Thi thử | Làm và nộp đề | Có điểm theo nhóm; đáp án đúng chỉ lộ sau khi nộp | **Đạt một phần, có lỗi bảo mật** (API thật): bắt đầu thi (khoảng 60 ms) không trả đáp án đúng; lưu đáp án và nộp bài chấm được điểm thô, điểm quy đổi 24/180; lấy kết quả khi chưa nộp không lộ điểm. **Lỗi:** `GET /exam-attempts/{id}/review` khi lượt thi còn `IN_PROGRESS` vẫn trả 200 kèm trường `correct` của từng đáp án và lời giải, tức lộ đáp án trước khi nộp. |
+| 9 | Nhận dạng chữ Hán | Vẽ một chữ rõ ràng | Chữ đúng nằm trong top-K dự đoán | **Đạt** (AI Service thật, 100 chữ Hán N5–N3 chọn ngẫu nhiên, mỗi chữ thử 3 kiểu đầu vào): chữ đúng luôn nằm trong top-5; top-1 đạt 98–100% (chi tiết ở 4.4.4). |
+| 10 | Chấm nét | Vẽ sai thứ tự nét | Báo nét sai/điểm thấp | **Đạt** (AI Service thật, 3 chữ `木`, `日`, `山`): viết đúng thứ tự cho 99,9–100 điểm; đảo thứ tự nét 1 và 2 còn 56,8–72,6 điểm; nét đầu vẽ ngược chiều còn 77,6–78,5 điểm; thiếu một nét còn 51,6–60 điểm kèm thông báo số nét chuẩn. |
+| 11 | Luyện nói AI | Gửi tin nhắn trong kịch bản | Phản hồi truyền dần theo SSE, lưu lịch sử phiên | **Chưa kiểm thử thủ công** (cần khóa Gemini và microphone); mới có test đơn vị cho dịch thuật (`TranslationServiceTest`). |
+| 12 | Hạn mức tài khoản miễn phí | Xuất quá 10 từ/ngày | Bị chặn, gợi ý nâng cấp | **Chưa kiểm thử thủ công**; logic hạn mức nằm ở `DailyPracticeLimitService`, chưa có test riêng. |
+| 13 | Thanh toán Premium | Tạo đơn, hoàn tất qua payOS | Webhook kích hoạt gói | **Chưa kiểm thử** (phụ thuộc cổng thanh toán bên ngoài, cần môi trường sandbox payOS). |
+| 14 | Soạn bài đồng thời | Hai giáo viên mở cùng bài | Cùng ghi vào một bản nháp, không ghi đè nhau; chủ phiên bấm Xong thì cả phiên kết thúc | **Đạt** (kịch bản tự động `CourseCoEditingScenarioTest`): hai người cùng sửa không bị chặn, thành viên hết hạn heartbeat bị đưa ra khỏi phiên, người kế tiếp làm chủ phiên, phần đã ghi vẫn còn. Thiết kế hiện tại là cùng sửa chung chứ không khóa độc quyền như mô tả ban đầu. |
+| 15 | Duyệt khóa học | Giáo viên gửi duyệt, quản trị viên phê duyệt | Khóa xuất bản, giáo viên nhận thông báo | **Đạt** (kịch bản tự động `LessonReviewWorkflowScenarioTest`, `CoursePublishAndEditScenarioTest`): gửi duyệt, từ chối kèm lý do, rút yêu cầu, duyệt xong học viên thấy nội dung và giáo viên được báo. |
+| 16 | Thông báo thời gian thực | Quản trị viên gửi broadcast | Học viên đang online nhận ngay | **Chưa kiểm thử thủ công** việc nhận qua WebSocket/Web Push; kịch bản tự động chỉ kiểm tra việc tạo thông báo. |
+| 17 | Chống XSS | Nhập `<script>` vào nội dung bài/bình luận | Nội dung bị làm sạch, không thực thi | **Đạt một phần** (API thật): bình luận chứa `<script>` và `onerror` được lưu nguyên văn ở backend (không làm sạch). Giao diện hiển thị bình luận dưới dạng văn bản (React tự escape, không dùng `dangerouslySetInnerHTML` cho bình luận) nên mã không thực thi; nội dung bài học/đề thi do giáo viên soạn đi qua `HtmlSanitizerUtil`. |
+
+**Tổng hợp:** 10 kịch bản đạt (1, 2, 3, 4, 5, 7, 9, 10, 14, 15), 3 kịch bản đạt một phần hoặc có lỗi (6, 8 lộ đáp án qua API xem lại khi chưa nộp, 17 backend lưu bình luận chưa làm sạch), 4 kịch bản chưa kiểm thử (11, 12, 13, 16).
 
 ### 4.4.3. Kết quả kiểm thử tự động
 
@@ -375,9 +377,33 @@ Frontend phân quyền bằng `ProtectedRoute`: các trang học tập dành cho
 
 ### 4.4.4. Đánh giá
 
-**Hiệu năng.** **[ĐIỀN SỐ LIỆU]** — thời gian phản hồi trung bình của một số API chính (đăng nhập, danh sách thẻ SRS, bắt đầu thi), thời gian nhận dạng một chữ Hán, thời gian tới ký tự đầu tiên của phản hồi luyện nói. Có thể đo bằng thẻ Network của trình duyệt hoặc công cụ như k6/JMeter.
+**Hiệu năng.** Đo trên máy phát triển (Windows 11, backend chạy trong Docker, PostgreSQL và Redis cùng máy, một người dùng), mỗi API gọi 30 lần liên tiếp:
 
-**Độ chính xác nhận dạng.** **[ĐIỀN SỐ LIỆU]** — tỉ lệ chữ đúng ở top-1/top-5 trên một bộ mẫu viết tay do bạn tự thu thập (nêu rõ số mẫu).
+**Bảng 4.6.** Thời gian phản hồi API Backend (ms)
+
+| API | Trung bình | Trung vị | P95 |
+| --- | --- | --- | --- |
+| `GET /users/me` | 29 | 25 | 42 |
+| `GET /progress/summary` | 32 | 32 | 43 |
+| `GET /srs/due` (danh sách thẻ đến hạn) | 32 | 29 | 50 |
+| `GET /courses` | 38 | 32 | 56 |
+| `POST /exams/1/attempts` (bắt đầu thi) | 42 | 38 | 62 |
+| `GET /exams` | 61 | 51 | 92 |
+| `POST /auth/login` (băm BCrypt) | khoảng 80–95 | — | — |
+
+Các API đọc chính đều dưới 100 ms ở mức P95. Với AI Service (chạy trực tiếp bằng uvicorn, CPU), nhận dạng một chữ Hán mất trung bình khoảng 260 ms (trung vị 220 ms, P95 466 ms; đo 30 lần qua `127.0.0.1`, lúc đó máy còn đang chạy một tiến trình đo khác nên số có thể cao hơn thực tế), chấm nét một chữ khoảng vài chục mili giây tính ở phía xử lý. Lưu ý: gọi AI Service bằng tên `localhost` trên Windows bị chậm thêm khoảng 2 giây do trình khách thử IPv6 trước, nên cấu hình `VITE_AI_API_URL` và các lệnh gọi giữa dịch vụ nên dùng `127.0.0.1`. Thời gian tới ký tự đầu tiên của phản hồi luyện nói chưa đo vì phụ thuộc Gemini.
+
+**Độ chính xác nhận dạng.** Bộ thử gồm 100 chữ Hán N5–N3 chọn ngẫu nhiên từ cơ sở dữ liệu (đều nằm trong 3170 nhãn của mô hình), mỗi chữ thử ba kiểu đầu vào, nên tổng 300 lượt nhận dạng qua endpoint `/api/v1/predict`:
+
+**Bảng 4.7.** Độ chính xác nhận dạng chữ Hán
+
+| Kiểu đầu vào | Số mẫu | Top-1 | Top-5 |
+| --- | --- | --- | --- |
+| A. Nét chuẩn KanjiVG vẽ lại lên canvas nền đen, nét trắng, không nhiễu | 100 | 100% | 100% |
+| B. Như A nhưng thêm nhiễu: xoay ±6°, co 80–100%, dịch ±12 px, nét dày 7–14 px, điểm lệch ngẫu nhiên | 100 | 100% | 100% |
+| C. Chữ in từ phông Yu Gothic | 100 | 98% | 100% |
+
+Cần đọc kết quả này một cách thận trọng: các mẫu A và B được tạo tự động từ dữ liệu nét chuẩn nên **không phải chữ viết tay thật**, và mô hình được huấn luyện trên ETL9G nên bộ thử này dễ hơn chữ viết tay của người học; con số 100% không nên hiểu là độ chính xác ngoài thực tế. Việc đánh giá trên chữ viết tay thật của người dùng (số mẫu đủ lớn, nhiều người viết) vẫn cần làm thêm. Tệp `AI/data/benchmark_report.json` có sẵn trong kho mã (top-1 0%) thuộc mô hình cũ 3036 lớp, không phản ánh mô hình hiện tại nên không dùng ở đây.
 
 **Ưu điểm đạt được.**
 - Đáp ứng đủ các chức năng chính: học theo khóa có kiểm duyệt, ôn tập SRS, thi thử JLPT, luyện viết chữ Hán với AI, luyện nói với AI, bình luận, thông báo thời gian thực.
@@ -386,10 +412,14 @@ Frontend phân quyền bằng `ProtectedRoute`: các trang học tập dành cho
 - Triển khai lặp lại được nhờ Docker Compose và schema do Flyway quản lý.
 
 **Hạn chế.**
-- Nhận dạng chữ Hán phụ thuộc chất lượng nét viết; nét lệch nhiều có thể cho kết quả sai. **[BỔ SUNG theo thực nghiệm]**
+- Nhận dạng chữ Hán chưa được đánh giá trên chữ viết tay thật với số mẫu lớn; bộ thử hiện tại là mẫu tổng hợp nên độ chính xác ngoài thực tế có thể thấp hơn, đặc biệt với chữ nhiều nét hoặc nét lệch nhiều.
 - Luyện nói và dịch phụ thuộc dịch vụ Gemini bên ngoài (độ trễ, hạn mức, chi phí).
 - Frontend và AI Service chưa đóng gói trong Compose chung; mới thử nghiệm quy mô nhỏ, chưa kiểm thử tải lớn.
-- **[BỔ SUNG]** các hạn chế khác bạn quan sát được khi chạy thực tế.
+- Phát hiện khi tự kiểm thử: API xem lại bài thi (`GET /exam-attempts/{id}/review`) trả đáp án đúng và lời giải cả khi lượt thi chưa nộp, vi phạm nguyên tắc chỉ lộ đáp án sau khi nộp; cần thêm kiểm tra trạng thái lượt thi.
+- Backend lưu nguyên văn bình luận chứa thẻ HTML (`<script>`, `onerror`); hiện chỉ an toàn nhờ giao diện hiển thị dạng văn bản, nên nên làm sạch ngay ở backend.
+- Tham số sai kiểu hoặc thiếu ở một số API (ví dụ `/admin/broadcasts/recipient-count`) trả 500 thay vì 400.
+- Chưa kiểm thử thủ công luyện nói AI, thanh toán payOS, hạn mức từ/ngày của tài khoản miễn phí và việc nhận thông báo thời gian thực.
+- Phép đo hiệu năng chỉ trên một máy, một người dùng, chưa chạy tải đồng thời.
 
 **Hướng khắc phục.** Đưa Frontend và AI Service vào Compose; thêm kiểm thử tải; bổ sung dữ liệu huấn luyện chữ viết tay; cache kết quả Gemini cho nội dung lặp lại.
 

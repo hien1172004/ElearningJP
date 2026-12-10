@@ -8,6 +8,8 @@ import os
 from typing import List, Dict, Any
 from PIL import Image
 
+from .public_urls import image_url
+
 
 class PDFExtractor:
     @staticmethod
@@ -47,8 +49,7 @@ class PDFExtractor:
                 with open(filepath, "wb") as f:
                     f.write(image_bytes)
 
-                img_base = (os.environ.get("APP_IMAGE_BASE_URL") or "").strip().rstrip("/") or f"{(os.environ.get('AI_PUBLIC_URL') or '').strip().rstrip('/') or 'http://localhost:8000'}/static/extracted_images"
-                url = f"{img_base}/{filename}"
+                url = image_url(filename)
 
                 extracted_images.append({
                     "page": page_index + 1,

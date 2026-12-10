@@ -93,21 +93,6 @@ os.makedirs(EXTRACTED_AUDIO_DIR, exist_ok=True)
 app.mount("/static/extracted_audio", StaticFiles(directory=str(EXTRACTED_AUDIO_DIR)), name="extracted_audio")
 
 
-def _ai_public_base_url() -> str:
-    return (os.environ.get("AI_PUBLIC_URL") or "").strip().rstrip("/") or "http://localhost:8000"
-
-
-def _extracted_images_base_url() -> str:
-    explicit = (os.environ.get("APP_IMAGE_BASE_URL") or "").strip().rstrip("/")
-    if explicit:
-        return explicit
-    return f"{_ai_public_base_url()}/static/extracted_images"
-
-
-def _extracted_audio_base_url() -> str:
-    return f"{_ai_public_base_url()}/static/extracted_audio"
-
-
 @app.on_event("startup")
 async def startup_event():
     """Khởi động và nạp trước mô hình AI & cơ sở dữ liệu KanjiVG vào bộ nhớ RAM."""
@@ -353,17 +338,20 @@ try:
     from .exam.pdf_extractor import PDFExtractor
     from .exam.audio_processor import AudioProcessor
     from .exam.gemini_parser import GeminiExamParser, get_gemini_parser
+    from .exam.public_urls import image_base_url, audio_url
 except ImportError:
     try:
         from src.exam.schemas import ExamExtractedResponse
         from src.exam.pdf_extractor import PDFExtractor
         from src.exam.audio_processor import AudioProcessor
         from src.exam.gemini_parser import GeminiExamParser, get_gemini_parser
+        from src.exam.public_urls import image_base_url, audio_url
     except ImportError:
         from exam.schemas import ExamExtractedResponse
         from exam.pdf_extractor import PDFExtractor
         from exam.audio_processor import AudioProcessor
         from exam.gemini_parser import GeminiExamParser, get_gemini_parser
+        from exam.public_urls import image_base_url, audio_url
 
 _audio_processor_instance = None
 
@@ -532,7 +520,7 @@ async def extract_section_endpoint(
             with open(saved_audio_path, "wb") as buffer:
                 shutil.copyfileobj(audio_file.file, buffer)
 
-            section_audio_url = f"{_extracted_audio_base_url()}/{clean_filename}"
+            section_audio_url = audio_url(clean_filename)
             logger.info(f"💾 Đã lưu file audio đề thi nghe vĩnh viễn: {section_audio_url}")
 
             try:
@@ -801,7 +789,7 @@ async def extract_section_endpoint(
             final_questions = apply_manifest_to_questions(
                 questions=final_questions,
                 manifest=listening_pdf_manifest,
-                base_image_url=_extracted_images_base_url(),
+                base_image_url=image_base_url(),
                 jlpt_level=jlpt_level,
             )
             logger.info(f"🎨 [CROP_JLPT] Đã tự động gán ảnh đáp án (choices) và ảnh đề bài (single) vào {len(final_questions)} câu hỏi nghe!")
@@ -847,7 +835,7 @@ async def extract_section_endpoint(
                         sliced_filename = f"q_{slice_prefix}_{idx + 1}.mp3"
                         sliced_filepath = os.path.join(str(EXTRACTED_AUDIO_DIR), sliced_filename)
                         if processor.slice_audio_file(saved_audio_path, sliced_filepath, s_t, e_t):
-                            q["audio_url"] = f"{_extracted_audio_base_url()}/{sliced_filename}"
+                            q["audio_url"] = audio_url(sliced_filename)
                             logger.info(f"✂️ Đã cắt audio riêng câu {idx + 1}: {sliced_filename} ({s_t}s -> {e_t}s)")
                         else:
                             q["audio_url"] = section_audio_url
@@ -942,11 +930,10 @@ async def extract_section_endpoint(
                         from .exam.crop_jlpt import apply_manifest_to_questions
                     except ImportError:
                         from exam.crop_jlpt import apply_manifest_to_questions
-                    app_img_base = _extracted_images_base_url()
                     file_qs = apply_manifest_to_questions(
                         questions=file_qs,
                         manifest=c_manifest,
-                        base_image_url=app_img_base,
+                        base_image_url=image_base_url(),
                         jlpt_level=jlpt_level,
                     )
                     logger.info(f"🎨 [CROP_JLPT] Đã tự động gán ảnh đáp án vào câu hỏi cho file {p_file.filename}!")
@@ -1149,7 +1136,7 @@ async def extract_full_exam_endpoint(
         with open(saved_audio_path, "wb") as buffer:
             shutil.copyfileobj(audio_file.file, buffer)
 
-        listening_audio_url = f"{_extracted_audio_base_url()}/{clean_filename}"
+        listening_audio_url = audio_url(clean_filename)
         try:
             processor = _get_audio_processor()
             listening_questions = processor.process_listening_audio(saved_audio_path, jlpt_level=jlpt_level)

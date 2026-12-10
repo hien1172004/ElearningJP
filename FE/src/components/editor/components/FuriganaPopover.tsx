@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Sparkles, Check, Trash2, X, Loader2 } from 'lucide-react'
+import { AI_API_URL } from '@/services/ai.service'
 
 export interface FuriganaPopoverProps {
   isOpen: boolean
@@ -38,7 +39,7 @@ export const FuriganaPopover: React.FC<FuriganaPopoverProps> = ({
       const resolveReading = async (): Promise<string> => {
         // Chạy song song: Thuật toán từ điển PyKakasi offline (< 10ms) & Kuroshiro client
         // Cả 2 đều dùng từ điển thuật toán cục bộ, 0% Gemini, 0 token
-        const fastApiPromise = fetch(`http://127.0.0.1:8000/api/v1/furigana/suggest?text=${encodeURIComponent(baseText)}`)
+        const fastApiPromise = fetch(`${AI_API_URL}/api/v1/furigana/suggest?text=${encodeURIComponent(baseText)}`)
           .then((res) => res.json())
           .then((data) => (data?.reading ? (data.reading as string) : ''))
           .catch(() => '')

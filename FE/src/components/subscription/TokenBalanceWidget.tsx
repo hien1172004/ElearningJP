@@ -41,7 +41,8 @@ export const TokenBalanceWidget: React.FC = () => {
 
   // Popover Card Content (Chuẩn Mazii Image 2)
   const popoverContent = (
-    <div className="w-72 p-1 text-sumi">
+    // Rộng tối đa 18rem nhưng không vượt viewport: 100vw − 24px lề 2 bên − 24px padding trong của Popover
+    <div className="w-[min(18rem,calc(100vw-48px))] p-1 text-sumi">
       {/* Top Header Badge */}
       <div className="flex items-center justify-between">
         <span
@@ -130,10 +131,14 @@ export const TokenBalanceWidget: React.FC = () => {
       trigger="click"
       open={popoverOpen}
       onOpenChange={setPopoverOpen}
-      placement="bottomRight"
+      // "bottom" + autoAdjustOverflow: antd tự dịch ngang để popover nằm gọn trong viewport trên mobile
+      placement="bottom"
+      autoAdjustOverflow
       overlayClassName="token-ai-popover"
+      styles={{ root: { maxWidth: 'calc(100vw - 24px)' } }}
     >
-      <Tooltip title="Token AI" placement="bottom">
+      {/* Ẩn tooltip khi popover đang mở để không đè lên nội dung popover */}
+      <Tooltip title="Token AI" placement="bottom" open={popoverOpen ? false : undefined}>
         <button
           type="button"
           className={cn(

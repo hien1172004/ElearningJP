@@ -8,6 +8,7 @@ import com.jp.elearningjp.dto.request.curriculum.LessonUpdateRequest;
 import com.jp.elearningjp.dto.response.curriculum.CourseResponse;
 import com.jp.elearningjp.dto.response.curriculum.LessonDetailResponse;
 import com.jp.elearningjp.entity.curriculum.Course;
+import com.jp.elearningjp.entity.curriculum.CourseTeacher;
 import com.jp.elearningjp.entity.curriculum.Lesson;
 import com.jp.elearningjp.entity.curriculum.LessonSection;
 import com.jp.elearningjp.entity.user.User;
@@ -19,6 +20,7 @@ import com.jp.elearningjp.mapper.LessonMapperImpl;
 import com.jp.elearningjp.mapper.LessonSectionMapper;
 import com.jp.elearningjp.repository.curriculum.CourseEnrollmentRepository;
 import com.jp.elearningjp.repository.curriculum.CourseRepository;
+import com.jp.elearningjp.repository.curriculum.CourseTeacherRepository;
 import com.jp.elearningjp.repository.curriculum.LessonRepository;
 import com.jp.elearningjp.repository.curriculum.LessonSectionRepository;
 import com.jp.elearningjp.repository.curriculum.LessonSpeakingScenarioRepository;
@@ -80,6 +82,7 @@ class CurriculumBugfixTest {
     @Mock LessonDraftService lessonDraftService;
     @Mock com.jp.elearningjp.service.subscription.SubscriptionService subscriptionService;
     @org.mockito.Mock com.jp.elearningjp.repository.curriculum.LessonReviewRequestRepository lessonReviewRequestRepository;
+    @Mock CourseTeacherRepository courseTeacherRepository;
     @InjectMocks CourseService courseService;
     @InjectMocks LessonService lessonService;
 
@@ -280,6 +283,50 @@ class CurriculumBugfixTest {
         when(enrollmentRepository.countActiveByCourseId(COURSE_ID)).thenReturn(3L);
 
         assertThat(courseService.getCourseDetail(COURSE_ID).getTotalEnrollments()).isEqualTo(3L);
+    }
+
+    // ---- giáo viên phụ trách trên trang chi tiết
+
+    private static CourseTeacher assignment(String fullName, boolean deleted) {
+        User teacher = new User();
+        teacher.setFullName(fullName);
+        if (deleted) {
+            teacher.softDelete();
+        }
+        return CourseTeacher.builder().teacher(teacher).build();
+    }
+
+    @Test
+    void getCourseDetail_returnsAssignedTeacherNames() {
+        // Bug cũ: chỉ có createdByName (luôn null) → trang chi tiết khóa học hiện "Giáo viên: —"
+        unpublishedCourseWithOwner(USER_ID);
+        User owner = mock(User.class);
+        when(owner.getId()).thenReturn(USER_ID);
+        when(currentUserService.getCurrentUserOrNull()).thenReturn(owner);
+        when(courseTeacherRepository.findByCourseIdWithTeacher(COURSE_ID)).thenReturn(List.of(
+                assignment("Tanaka Sensei", false),
+                assignment("Giáo viên đã xóa", true),
+                assignment("   ", false),
+                assignment(" Suzuki ", false)));
+
+        assertThat(courseService.getCourseDetail(COURSE_ID).getTeacherNames())
+                .containsExactly("Tanaka Sensei", "Suzuki");
+    }
+
+    @Test
+    void getCourseDetail_noAssignedTeacher_returnsEmptyList_notCreator() {
+        // Khóa chưa giao giáo viên: trả [] — không lấy người tạo (ADMIN) làm giáo viên
+        Course course = activeCourse();
+        course.setPublished(true);
+        User admin = new User();
+        admin.setFullName("Admin");
+        course.setCreatedBy(admin);
+        when(courseMapper.toCourseDetailResponse(course))
+                .thenReturn(new com.jp.elearningjp.dto.response.curriculum.CourseDetailResponse());
+        when(currentUserService.getCurrentUserOrNull()).thenReturn(null);
+        when(courseTeacherRepository.findByCourseIdWithTeacher(COURSE_ID)).thenReturn(List.of());
+
+        assertThat(courseService.getCourseDetail(COURSE_ID).getTeacherNames()).isEmpty();
     }
 
     // ---- xoá khóa / bài dọn dữ liệu liên quan

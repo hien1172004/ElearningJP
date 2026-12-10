@@ -30,6 +30,11 @@ try:
 except ImportError:
     import fitz
 
+try:
+    from .public_urls import image_base_url
+except ImportError:  # chạy trực tiếp như script CLI
+    from public_urls import image_base_url
+
 # ==============================================================================
 # HẰNG SỐ CẤU HÌNH NGƯỠNG (TÍNH THEO TỈ LỆ KÍCH THƯỚC TRANG)
 # ==============================================================================
@@ -584,12 +589,7 @@ def apply_manifest_to_questions(
 
     base_image_url = (base_image_url or "").strip().rstrip("/")
     if not base_image_url:
-        explicit = (os.environ.get("APP_IMAGE_BASE_URL") or "").strip().rstrip("/")
-        if explicit:
-            base_image_url = explicit
-        else:
-            public_base = (os.environ.get("AI_PUBLIC_URL") or "").strip().rstrip("/") or "http://localhost:8000"
-            base_image_url = f"{public_base}/static/extracted_images"
+        base_image_url = image_base_url()
 
     flat_manifest = []
     for m in manifest:

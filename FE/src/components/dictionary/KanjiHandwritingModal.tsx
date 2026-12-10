@@ -249,27 +249,27 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
   if (!isOpen) return null
 
   return createPortal(
-    <div className="fixed inset-0 overscroll-contain z-[2000] flex items-center justify-center p-4 sm:p-6 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 overscroll-contain z-[2000] flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
       <div
         className="bg-surface rounded-md shadow-2xl w-full max-w-6xl border border-gray-100 overflow-hidden transform animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header Modal */}
-        <div className="flex items-center justify-between px-8 py-5 border-b border-gray-100">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-md bg-indigo-50 flex items-center justify-center text-indigo-600">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-8 py-4 sm:py-5 border-b border-gray-100">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 shrink-0 rounded-md bg-indigo-50 flex items-center justify-center text-indigo-600">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-xl font-bold text-gray-900">Nhận dạng nét viết tay</h3>
+              <h3 className="text-lg sm:text-xl font-bold text-gray-900">Nhận dạng nét viết tay</h3>
               <p className="text-xs text-gray-500 mt-0.5">
-                Vẽ chữ Kanji hoặc Kana vào khung bên trái để AI gợi ý kết quả
+                Vẽ chữ Kanji hoặc Kana vào khung vẽ để AI gợi ý kết quả
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition"
+            className="p-2 shrink-0 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition"
             aria-label="Đóng"
           >
             <X className="w-5 h-5" />
@@ -277,7 +277,7 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
         </div>
 
         {/* Nội dung Modal: Canvas bên trái, Kết quả gợi ý bên phải */}
-        <div className="p-8 grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
+        <div className="p-4 sm:p-8 grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-8 items-start">
           {/* VÙNG VẼ CANVAS (Bên trái - 7 cột) */}
           <div className="md:col-span-7 flex flex-col items-center space-y-5">
             <div className="relative border-2 border-gray-200 rounded-md overflow-hidden shadow-inner bg-surface cursor-crosshair touch-none">
@@ -306,24 +306,24 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
             </div>
 
             {/* Thanh công cụ nút bấm dưới Canvas */}
-            <div className="flex items-center justify-between w-full gap-2">
+            <div className="grid grid-cols-3 gap-1.5 sm:flex sm:items-center sm:justify-between w-full sm:gap-2">
               <button
                 type="button"
                 onClick={handleClearAll}
                 disabled={strokes.length === 0}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-md text-sm font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-40 disabled:hover:bg-transparent transition"
+                className="flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 min-[360px]:px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap text-rose-600 hover:bg-rose-50 disabled:opacity-40 disabled:hover:bg-transparent transition"
               >
-                <Trash2 className="w-4 h-4" />
-                <span>Xóa tất cả</span>
+                <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span>Xóa hết</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleUndo}
                 disabled={strokes.length === 0}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-md text-sm font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-transparent transition"
+                className="flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 min-[360px]:px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap text-gray-700 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-transparent transition"
               >
-                <RotateCcw className="w-4 h-4" />
+                <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Hoàn tác</span>
               </button>
 
@@ -331,9 +331,9 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
                 type="button"
                 onClick={() => handleConfirmSearch()}
                 disabled={strokes.length === 0 && selectedChars.length === 0}
-                className="flex items-center gap-1.5 px-5 py-2.5 rounded-md text-sm font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 transition shadow-sm"
+                className="flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 min-[360px]:px-2.5 sm:px-5 py-2 sm:py-2.5 rounded-md text-xs sm:text-sm font-bold whitespace-nowrap bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 transition shadow-sm"
               >
-                <Search className="w-4 h-4" />
+                <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Tra cứu</span>
               </button>
             </div>
@@ -366,13 +366,9 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
                         handleConfirmSearch(p.char)
                       }}
                       className="group relative flex flex-col items-center justify-center p-3.5 rounded-md border border-gray-200 bg-surface hover:border-indigo-500 hover:bg-indigo-50/50 hover:shadow-md transition active:scale-95"
-                      title={`Độ tin cậy: ${p.percentage}%`}
                     >
                       <span className="text-2xl font-bold text-gray-900 group-hover:text-indigo-600 transition">
                         {p.char}
-                      </span>
-                      <span className="text-[10px] text-gray-400 mt-0.5">
-                        {p.percentage}%
                       </span>
                     </button>
                   ))}
@@ -380,7 +376,7 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
               ) : (
                 <div className="py-16 text-center text-gray-400 text-xs">
                   {strokes.length === 0 ? (
-                    <p>Hãy vẽ nét chữ Kanji hoặc Kana vào khung bên trái để nhận dạng.</p>
+                    <p>Hãy vẽ nét chữ Kanji hoặc Kana vào khung vẽ để nhận dạng.</p>
                   ) : isPredicting ? (
                     <div className="flex flex-col items-center gap-2">
                       <Loader2 className="w-5 h-5 text-indigo-600 animate-spin" />
