@@ -32,6 +32,7 @@ export const DictionaryImageOcrModal: React.FC<DictionaryImageOcrModalProps> = (
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const cameraInputRef = useRef<HTMLInputElement | null>(null)
+  const keywordInputRef = useRef<HTMLInputElement | null>(null)
   const previewUrlRef = useRef<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
   const requestIdRef = useRef(0)
@@ -173,6 +174,13 @@ export const DictionaryImageOcrModal: React.FC<DictionaryImageOcrModalProps> = (
     if (file) {
       void processFile(file)
     }
+  }
+
+  const handlePickChip = (kw: string) => {
+    setEditableText(kw)
+    setTimeout(() => {
+      keywordInputRef.current?.focus()
+    }, 0)
   }
 
   const handleSearchKeyword = (kw: string) => {
@@ -331,61 +339,75 @@ export const DictionaryImageOcrModal: React.FC<DictionaryImageOcrModalProps> = (
           {/* Recognized candidates */}
           {result && result.candidates.length > 0 && (
             <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-sumi">
-                <Sparkles className="w-3.5 h-3.5 text-ai" />
-                <span>Bấm vào từ / chữ Kanji để tra ngay:</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-sumi">
+                  <Sparkles className="w-3.5 h-3.5 text-ai" />
+                  Chọn từ để sửa hoặc tra:
+                </span>
+                <span className="text-[11px] text-nibi">
+                  Bấm 1 lần để sửa • Bấm đúp để tra ngay
+                </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {result.candidates.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => handleSearchKeyword(item)}
-                    className="px-2.5 py-1.5 rounded-lg border border-suna bg-kinari/60 hover:bg-ai hover:text-white hover:border-ai text-sm font-medium text-sumi transition cursor-pointer"
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Editable text box */}
-          {result && (result.full_text || editableText) && (
-            <div className="space-y-2 pt-1 border-t border-suna/70">
-              <label
-                htmlFor="ocr-editable-keyword"
-                className="block text-xs font-semibold text-nibi"
-              >
-                Hoặc chỉnh sửa trực tiếp từ khóa trước khi tra:
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id="ocr-editable-keyword"
-                  type="text"
-                  value={editableText}
-                  onChange={(e) => setEditableText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                      handleSearchKeyword(editableText)
-                    }
-                  }}
-                  placeholder="Nhập hoặc sửa từ tiếng Nhật..."
-                  className="flex-1 h-10 px-3 rounded-lg border border-suna bg-surface text-sm text-sumi focus:outline-none focus:border-ai"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleSearchKeyword(editableText)}
-                  disabled={!editableText.trim()}
-                  className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-ai hover:bg-ai/90 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50"
-                >
-                  <Search className="w-3.5 h-3.5" />
-                  Tra từ này
-                </button>
+                {result.candidates.map((item) => {
+                  const isSelected = editableText.trim() === item
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => handlePickChip(item)}
+                      onDoubleClick={() => handleSearchKeyword(item)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-sm font-medium transition cursor-pointer ${
+                        isSelected
+                          ? 'bg-ai text-white border-ai'
+                          : 'border-suna bg-kinari/60 text-sumi hover:border-ai hover:text-ai'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  )
+                })}
               </div>
             </div>
           )}
         </div>
+
+        {/* Sticky footer: luôn thấy ô sửa từ khóa & nút Tra từ này dù ảnh/chip dài */}
+        {result && (result.full_text || editableText) && (
+          <div className="px-5 py-3.5 border-t border-suna bg-kinari/40 space-y-1.5 shrink-0">
+            <label
+              htmlFor="ocr-editable-keyword"
+              className="block text-xs font-semibold text-nibi"
+            >
+              Từ khóa tìm kiếm (có thể sửa bớt hoặc gõ thêm trước khi tra):
+            </label>
+            <div className="flex gap-2">
+              <input
+                ref={keywordInputRef}
+                id="ocr-editable-keyword"
+                type="text"
+                value={editableText}
+                onChange={(e) => setEditableText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    handleSearchKeyword(editableText)
+                  }
+                }}
+                placeholder="Bấm chọn chip ở trên hoặc nhập từ tiếng Nhật..."
+                className="flex-1 h-10 px-3 rounded-lg border border-suna bg-surface text-sm text-sumi focus:outline-none focus:border-ai"
+              />
+              <button
+                type="button"
+                onClick={() => handleSearchKeyword(editableText)}
+                disabled={!editableText.trim()}
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-ai hover:bg-ai/90 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Search className="w-3.5 h-3.5" />
+                Tra từ này
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>,
     document.body

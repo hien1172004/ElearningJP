@@ -11,11 +11,10 @@ import {
   ArrowRight,
   Languages,
   PenTool,
-  Camera,
   ScanText,
+  Mic,
   Brush,
   BookText,
-  PencilLine,
   Compass,
 } from 'lucide-react'
 import type {
@@ -38,9 +37,8 @@ import {
   GrammarDetailPanel,
   KanaMatrixTab,
   KanjiHandwritingModal,
-  KanjiAirWritingModal,
   DictionaryImageOcrModal,
-  KanjiPracticeModal,
+  DictionaryVoiceSearchModal,
 } from '@/components/dictionary'
 
 type TabType = 'vocab' | 'kanji' | 'grammar' | 'kana'
@@ -124,9 +122,8 @@ export const DictionaryPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabType>(initialTab)
   const [selectedLevel, setSelectedLevel] = useState<JlptLevel | undefined>(undefined)
   const [isHandwritingOpen, setIsHandwritingOpen] = useState<boolean>(false)
-  const [isPracticeOpen, setIsPracticeOpen] = useState<boolean>(false)
-  const [isAirWritingOpen, setIsAirWritingOpen] = useState<boolean>(false)
   const [isImageOcrOpen, setIsImageOcrOpen] = useState<boolean>(false)
+  const [isVoiceOpen, setIsVoiceOpen] = useState<boolean>(false)
 
   // Autocomplete Suggestions Dropdown
   const [suggestions, setSuggestions] = useState<DictionaryUnifiedSearch | null>(null)
@@ -612,15 +609,6 @@ export const DictionaryPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsAirWritingOpen(true)}
-                    className="w-8 h-8 shrink-0 rounded-md border border-suna bg-surface text-nibi hover:text-ai hover:border-ai/50 hover:bg-kamenozoki/60 transition flex items-center justify-center cursor-pointer"
-                    title="Viết chữ Hán trên không qua Camera & AI"
-                    aria-label="Viết chữ Hán trên không qua Camera & AI"
-                  >
-                    <Camera className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setIsImageOcrOpen(true)}
                     className="w-8 h-8 shrink-0 rounded-md border border-suna bg-surface text-nibi hover:text-ai hover:border-ai/50 hover:bg-kamenozoki/60 transition flex items-center justify-center cursor-pointer"
                     title="Tìm kiếm bằng hình ảnh (OCR)"
@@ -630,12 +618,12 @@ export const DictionaryPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsPracticeOpen(true)}
+                    onClick={() => setIsVoiceOpen(true)}
                     className="w-8 h-8 shrink-0 rounded-md border border-suna bg-surface text-nibi hover:text-ai hover:border-ai/50 hover:bg-kamenozoki/60 transition flex items-center justify-center cursor-pointer"
-                    title="Luyện viết & Chấm điểm nét vẽ AI"
-                    aria-label="Luyện viết & Chấm điểm nét vẽ AI"
+                    title="Tìm kiếm bằng giọng nói (Tiếng Nhật)"
+                    aria-label="Tìm kiếm bằng giọng nói tiếng Nhật"
                   >
-                    <PencilLine className="w-4 h-4" />
+                    <Mic className="w-4 h-4" />
                   </button>
                 </div>
               </div>
@@ -1415,15 +1403,6 @@ export const DictionaryPage: React.FC = () => {
       )}
 
       {/* Modal nhận dạng chữ viết tay Kanji bằng AI */}
-      {/* Modal Viết chữ Hán trên không qua Camera */}
-      <KanjiAirWritingModal
-        isOpen={isAirWritingOpen}
-        onClose={() => setIsAirWritingOpen(false)}
-        onSelectCharacter={(char) => {
-          submitSearch(char, char.length > 1 ? 'vocab' : 'kanji')
-        }}
-      />
-
       <KanjiHandwritingModal
         isOpen={isHandwritingOpen}
         onClose={() => setIsHandwritingOpen(false)}
@@ -1441,11 +1420,13 @@ export const DictionaryPage: React.FC = () => {
         }}
       />
 
-      {/* Modal Luyện viết & Chấm điểm nét AI */}
-      <KanjiPracticeModal
-        isOpen={isPracticeOpen}
-        onClose={() => setIsPracticeOpen(false)}
-        character={selectedKanjiChar || (keyword.trim().length === 1 ? keyword.trim() : '木')}
+      <DictionaryVoiceSearchModal
+        isOpen={isVoiceOpen}
+        onClose={() => setIsVoiceOpen(false)}
+        onSelectKeyword={(text) => {
+          const isSingleKanji = text.length === 1 && /[\u4E00-\u9FFF\u3400-\u4DBF]/.test(text)
+          submitSearch(text, isSingleKanji ? 'kanji' : 'vocab')
+        }}
       />
     </div>
   )

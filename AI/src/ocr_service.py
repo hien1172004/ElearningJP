@@ -12,48 +12,60 @@ MAX_OCR_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_OCR_PIXELS = 25_000_000  # 25 MP — chặn decompression bomb trước khi decode full RAM
 MAX_OCR_DIMENSION = 2000
 
-# Nhóm ký tự tiếng Nhật (Kanji, Hiragana, Katakana, dấu kéo dài ー)
-_JP_CHAR_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBFー]+")
-_KANJI_COMPOUND_RE = re.compile(r"[\u4E00-\u9FFF\u3400-\u4DBF]{2,}")
-_KATAKANA_WORD_RE = re.compile(r"[\u30A0-\u30FFー]{2,}")
+# Nhóm ký tự tiếng Nhật tổng quát (Kanji, dấu lặp 々, Hiragana, Katakana, dấu kéo dài ー)
+_JP_CHAR_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\u3005ー]+")
+_HAS_REAL_JP_LETTER_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF]")
+_KANJI_COMPOUND_RE = re.compile(r"[\u4E00-\u9FFF\u3400-\u4DBF][\u4E00-\u9FFF\u3400-\u4DBF\u3005]+")
+_KATAKANA_WORD_RE = re.compile(r"[\u30A0-\u30FF][\u30A0-\u30FFー]+")
 _SINGLE_KANJI_RE = re.compile(r"[\u4E00-\u9FFF\u3400-\u4DBF]")
 
 
-def extract_japanese_candidates(lines: List[str], max_items: int = 24) -> List[str]:
+# Token từ vựng theo đúng thứ tự xuất hiện: cụm Kanji ghép (gồm 々) | từ Katakana (gồm ー)
+_WORD_TOKEN_RE = re.compile(
+    r"[\u4E00-\u9FFF\u3400-\u4DBF][\u4E00-\u9FFF\u3400-\u4DBF\u3005]+"
+    r"|[\u30A0-\u30FF][\u30A0-\u30FFー]+"
+)
+
+
+def extract_japanese_candidates(lines: List[str], max_items: int = 40) -> List[str]:
     """
-    Tách danh sách từ/cụm/Kanji gợi ý để người dùng bấm 1 chạm tra từ điển:
-    Ưu tiên: từng dòng gốc -> cụm Kanji ghép & từ Katakana -> cụm tiếng Nhật -> từng Kanji đơn.
+    Trích xuất tổng quát các từ/cụm/Kanji tiếng Nhật theo ĐÚNG THỨ TỰ ĐỌC (trên → dưới, trái → phải),
+    lọc bỏ chữ Latin/tiếng Việt/số/dấu câu.
+    - Mỗi đoạn ngắn (<= 8 ký tự) hoặc từ ghép Kanji / Katakana được xuất đúng vị trí trong dòng.
+    - Nếu còn chỗ trống, bổ sung thêm các chữ Kanji đơn lẻ (cũng theo đúng thứ tự xuất hiện).
     """
     candidates: List[str] = []
     seen = set()
 
     def add(item: str) -> None:
-        cleaned = item.strip()
-        if not cleaned or cleaned in seen or len(candidates) >= max_items:
+        # Chỉ bỏ dấu ー/々 nếu đứng lẻ ở đầu chuỗi; giữ nguyên ở cuối vì từ thật có 時々, 人々, コーヒー
+        cleaned = item.strip().lstrip("ー々")
+        if not cleaned or not _HAS_REAL_JP_LETTER_RE.search(cleaned):
+            return
+        if cleaned in seen or len(candidates) >= max_items:
             return
         seen.add(cleaned)
         candidates.append(cleaned)
 
-    # 1. Từng dòng OCR ngắn gọn (<= 24 ký tự) — tiện tra cả cụm/câu ngắn
+    # 1. Duyệt 1 lượt đúng thứ tự đọc (trên -> dưới, trái -> phải)
     for line in lines:
-        cleaned = re.sub(r"\s+", "", line).strip()
-        if cleaned and len(cleaned) <= 24:
-            add(cleaned)
+        for seg_match in _JP_CHAR_RE.finditer(line):
+            seg = seg_match.group(0)
+            word_tokens = [m.group(0) for m in _WORD_TOKEN_RE.finditer(seg)]
+            if len(seg) <= 8:
+                # Cụm ngắn (vd 今, いま, すぐ, もうすぐ, 最近, 図書館): giữ nguyên cụm trước
+                add(seg)
+                for tok in word_tokens:
+                    add(tok)
+            elif word_tokens:
+                # Cụm dài (câu trong đoạn văn): trích các từ ghép Kanji / Katakana đúng thứ tự trái -> phải
+                for tok in word_tokens:
+                    add(tok)
+            elif len(seg) <= 24:
+                # Cụm dài thuần Hiragana không có Kanji/Katakana
+                add(seg)
 
-    # 2. Cụm Kanji ghép (vd 日本語, 図書館) và từ Katakana (vd コンピュータ)
-    for line in lines:
-        for m in _KANJI_COMPOUND_RE.findall(line):
-            add(m)
-        for m in _KATAKANA_WORD_RE.findall(line):
-            add(m)
-
-    # 3. Các đoạn tiếng Nhật liền mạch (bỏ dấu câu / khoảng trắng)
-    for line in lines:
-        for m in _JP_CHAR_RE.findall(line):
-            if len(m) >= 2:
-                add(m)
-
-    # 4. Từng chữ Kanji đơn lẻ để tiện tra mục Kanji
+    # 2. Bổ sung từng chữ Kanji đơn lẻ (theo đúng thứ tự xuất hiện) nếu vẫn còn chỗ
     for line in lines:
         for ch in _SINGLE_KANJI_RE.findall(line):
             add(ch)
@@ -130,18 +142,22 @@ class JapaneseOcrService:
             if not cleaned:
                 continue
             conf = float(scores[idx]) if idx < len(scores) and scores[idx] is not None else 0.0
+            # Bỏ qua kết quả nhiễu độ tin cậy quá thấp (< 0.5)
+            if conf < 0.5:
+                continue
             raw_texts.append(cleaned)
             lines.append({
                 "text": cleaned,
                 "confidence": round(conf, 4),
             })
 
-        full_text = "\n".join(raw_texts)
         candidates = extract_japanese_candidates(raw_texts)
+        jp_lines = [t for t in raw_texts if _JP_CHAR_RE.search(t)]
+        full_text = "\n".join(jp_lines)
         return {
             "success": True,
             "full_text": full_text,
             "lines": lines,
             "candidates": candidates,
-            "message": "Nhận diện thành công" if raw_texts else "Không phát hiện chữ tiếng Nhật trong ảnh",
+            "message": "Nhận diện thành công" if candidates else "Không phát hiện chữ tiếng Nhật trong ảnh",
         }

@@ -39,6 +39,28 @@ def test_extract_japanese_candidates_prioritizes_phrases_and_kanji():
     assert "日" in candidates
 
 
+def test_extract_japanese_candidates_filters_out_vietnamese_and_numbers():
+    candidates = extract_japanese_candidates([
+        "No.", "Phótù", "Hiragana", "1", "今", "いま", "Bâygiò", "2", "すぐ", "3", "もうすぐ",
+    ])
+    assert candidates == ["今", "いま", "すぐ", "もうすぐ"]
+
+
+def test_extract_japanese_candidates_handles_iteration_mark_and_punctuation():
+    candidates = extract_japanese_candidates([
+        "時々、人々と話す",
+        "今 (いま) / コンピュータ",
+        "ーー",
+    ])
+    assert "時々" in candidates
+    assert "人々" in candidates
+    assert "今" in candidates
+    assert "いま" in candidates
+    assert "コンピュータ" in candidates
+    assert "今いま" not in candidates
+    assert "ーー" not in candidates
+
+
 def test_ocr_endpoint_rejects_non_image():
     client = TestClient(app)
     res = client.post("/api/v1/ocr/image", files={"file": ("note.txt", b"hello", "text/plain")})
