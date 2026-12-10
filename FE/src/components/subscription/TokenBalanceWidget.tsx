@@ -130,7 +130,12 @@ export const TokenBalanceWidget: React.FC = () => {
       content={popoverContent}
       trigger="click"
       open={popoverOpen}
-      onOpenChange={setPopoverOpen}
+      onOpenChange={(open) => {
+        setPopoverOpen(open)
+        if (open) {
+          void fetchWallet()
+        }
+      }}
       // "bottom" + autoAdjustOverflow: antd tự dịch ngang để popover nằm gọn trong viewport trên mobile
       placement="bottom"
       autoAdjustOverflow
