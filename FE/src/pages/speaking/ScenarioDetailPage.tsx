@@ -1,6 +1,6 @@
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock'
 import { toast } from 'sonner'
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   LayoutGrid,
@@ -25,7 +25,7 @@ import {
 import { speakingService } from '@/services/speaking.service'
 import { FuriganaText } from '@/components/speaking/FuriganaText'
 import { useSpeechRecognition } from '@/hooks/useSpeechRecognition'
-import { getBestJapaneseVoice } from '@/utils'
+import { useTtsPlayback } from '@/hooks/useTtsPlayback'
 import type { AiScenario, SampleDialogueLine, ScenarioVocab } from '@/types/speaking.types'
 import { BackButton } from '@/components/common'
 
@@ -80,8 +80,7 @@ export const ScenarioDetailPage: React.FC = () => {
   const [savedGrammar, setSavedGrammar] = useState<Record<number, boolean>>({})
   const [isPlayingAllGrammar, setIsPlayingAllGrammar] = useState<boolean>(false)
 
-  // Audio player ref
-  const audioRef = React.useRef<HTMLAudioElement | null>(null)
+  const { stopPlayback, isCurrentRun, speak, playSequence } = useTtsPlayback()
 
   // Báo cáo modal state
   const [showReportModal, setShowReportModal] = useState<boolean>(false)
@@ -111,15 +110,25 @@ export const ScenarioDetailPage: React.FC = () => {
       })
   }, [scenarioId, navigate])
 
-  // Dừng phát âm thanh khi unmount
-  useEffect(() => {
-    return () => {
-      if (audioRef.current) {
-        audioRef.current.pause()
-        audioRef.current = null
-      }
-    }
-  }, [])
+  // Dừng mọi âm thanh và đưa các nút phát về trạng thái ban đầu
+  const stopAllPlayback = useCallback(() => {
+    const run = stopPlayback()
+    setIsPlayingAllDialogue(false)
+    setIsPlayingAllVocab(false)
+    setIsPlayingAllGrammar(false)
+    setCurrentPlayingIndex(null)
+    setCurrentVocabIndex(null)
+    setPlayingLineIndex(null)
+    return run
+  }, [stopPlayback])
+
+  // Chuyển tab, mở/đóng hộp luyện tập hoặc đổi tình huống thì ngừng đọc
+  useEffect(
+    () => () => {
+      stopAllPlayback()
+    },
+    [stopAllPlayback, activeTab, shadowingLine, showVocabPracticeModal, scenarioId],
+  )
 
   // Bắt đầu luyện nói với AI
   const handleStartPractice = async () => {
@@ -139,111 +148,32 @@ export const ScenarioDetailPage: React.FC = () => {
     }
   }
 
-  // Phát âm thanh tiếng Nhật qua Web Speech API (dự phòng tối ưu giọng tự nhiên)
-  const speakWithBrowser = (text: string): Promise<void> => {
-    return new Promise((resolve) => {
-      if (!('speechSynthesis' in window)) {
-        resolve()
-        return
-      }
-      try {
-        window.speechSynthesis.cancel()
-        const utterance = new SpeechSynthesisUtterance(text)
-        utterance.lang = 'ja-JP'
-        utterance.rate = 0.95
-        utterance.pitch = 1.0
-
-        const bestVoice = getBestJapaneseVoice()
-        if (bestVoice) {
-          utterance.voice = bestVoice
-        }
-
-        utterance.onend = () => resolve()
-        utterance.onerror = () => resolve()
-        window.speechSynthesis.speak(utterance)
-      } catch {
-        resolve()
-      }
-    })
-  }
-
-  // Phát TTS cho một câu (thử backend audio trước, nếu lỗi tự động fallback sang Web Speech)
+  // Phát TTS cho một câu (đang phát gì khác thì dừng trước)
   const playTts = async (text: string, lineIndex?: number): Promise<void> => {
     if (!text) return
-    if (lineIndex !== undefined) {
-      setPlayingLineIndex(lineIndex)
-    }
-    try {
-      if (audioRef.current) {
-        audioRef.current.pause()
-        audioRef.current = null
-      }
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
-      }
-
-      let played = false
-      try {
-        const tts = await speakingService.generateTts(text, 'ja')
-        if (tts?.audioUrl) {
-          const baseUrl = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api/v1').replace(/\/+$/, '')
-          const cleanPath = tts.audioUrl.startsWith('/api/v1')
-            ? tts.audioUrl.substring('/api/v1'.length)
-            : tts.audioUrl
-          const audioUrl = tts.audioUrl.startsWith('http') ? tts.audioUrl : `${baseUrl}${cleanPath}`
-
-          await new Promise<void>((resolve, reject) => {
-            const audio = new Audio(audioUrl)
-            audioRef.current = audio
-            audio.onended = () => {
-              played = true
-              resolve()
-            }
-            audio.onerror = (e) => reject(e)
-            audio.play().catch(reject)
-          })
-        }
-      } catch (err) {
-        console.warn('Backend audio failed, falling back to Web Speech API:', err)
-      }
-
-      if (!played) {
-        await speakWithBrowser(text)
-      }
-    } catch (err) {
-      console.warn('Lỗi phát TTS:', err)
-      await speakWithBrowser(text)
-    } finally {
-      if (lineIndex !== undefined) {
-        setPlayingLineIndex(null)
-      }
-    }
+    const run = stopAllPlayback()
+    if (lineIndex !== undefined) setPlayingLineIndex(lineIndex)
+    await speak(text, run)
+    if (isCurrentRun(run)) setPlayingLineIndex(null)
   }
 
   // Phát toàn bộ đoạn hội thoại lần lượt
   const handlePlayAllDialogue = async () => {
     if (!scenario?.sampleDialogue || scenario.sampleDialogue.length === 0) return
     if (isPlayingAllDialogue) {
-      if (audioRef.current) audioRef.current.pause()
-      if ('speechSynthesis' in window) window.speechSynthesis.cancel()
-      setIsPlayingAllDialogue(false)
-      setCurrentPlayingIndex(null)
+      stopAllPlayback()
       return
     }
 
+    const run = stopAllPlayback()
     setIsPlayingAllDialogue(true)
-    for (let i = 0; i < scenario.sampleDialogue.length; i++) {
-      const line = scenario.sampleDialogue[i]
-      const textToPlay = line.text || line.ja || ''
-      if (!textToPlay) continue
-
-      setCurrentPlayingIndex(i)
-      await playTts(textToPlay, i)
-      // Dừng 600ms giữa các câu thoại
-      await new Promise((res) => setTimeout(res, 600))
-    }
-    setIsPlayingAllDialogue(false)
-    setCurrentPlayingIndex(null)
+    const texts = scenario.sampleDialogue.map((line) => line.text || line.ja || '')
+    // Dừng 600ms giữa các câu thoại
+    const finished = await playSequence(run, texts, 600, (i) => {
+      setPlayingLineIndex(i)
+      if (i !== null) setCurrentPlayingIndex(i)
+    })
+    if (finished) stopAllPlayback()
   }
 
   // Dịch một câu thoại mẫu (Hỗ trợ nghĩa có sẵn trong DB hoặc gọi Gemini AI dịch thời gian thực)
@@ -339,21 +269,32 @@ export const ScenarioDetailPage: React.FC = () => {
   const handlePlayAllVocab = async () => {
     if (!scenario?.vocabulary || scenario.vocabulary.length === 0) return
     if (isPlayingAllVocab) {
-      if (audioRef.current) audioRef.current.pause()
-      setIsPlayingAllVocab(false)
-      setCurrentVocabIndex(null)
+      stopAllPlayback()
       return
     }
 
+    const run = stopAllPlayback()
     setIsPlayingAllVocab(true)
-    for (let i = 0; i < scenario.vocabulary.length; i++) {
-      const vocab = scenario.vocabulary[i]
-      setCurrentVocabIndex(i)
-      await playTts(vocab.word)
-      await new Promise((res) => setTimeout(res, 800))
+    const texts = scenario.vocabulary.map((vocab) => vocab.word)
+    const finished = await playSequence(run, texts, 800, (i) => {
+      if (i !== null) setCurrentVocabIndex(i)
+    })
+    if (finished) stopAllPlayback()
+  }
+
+  // Phát toàn bộ câu ví dụ ngữ pháp lần lượt
+  const handlePlayAllGrammar = async () => {
+    if (!scenario?.grammar || scenario.grammar.length === 0) return
+    if (isPlayingAllGrammar) {
+      stopAllPlayback()
+      return
     }
-    setIsPlayingAllVocab(false)
-    setCurrentVocabIndex(null)
+
+    const run = stopAllPlayback()
+    setIsPlayingAllGrammar(true)
+    const texts = scenario.grammar.map((g) => g.example || g.pattern)
+    const finished = await playSequence(run, texts, 800)
+    if (finished) stopAllPlayback()
   }
 
   // Lưu từ vựng vào sổ tay
@@ -831,23 +772,7 @@ export const ScenarioDetailPage: React.FC = () => {
                     {/* Nút phát toàn bộ ngữ pháp */}
                     <button
                       type="button"
-                      onClick={() => {
-                        if (isPlayingAllGrammar) {
-                          if (audioRef.current) audioRef.current.pause()
-                          setIsPlayingAllGrammar(false)
-                        } else if (scenario.grammar && scenario.grammar.length > 0) {
-                          setIsPlayingAllGrammar(true)
-                          const playNext = async () => {
-                            for (let i = 0; i < scenario.grammar.length; i++) {
-                              const g = scenario.grammar[i]
-                              await playTts(g.example || g.pattern)
-                              await new Promise((res) => setTimeout(res, 800))
-                            }
-                            setIsPlayingAllGrammar(false)
-                          }
-                          playNext()
-                        }
-                      }}
+                      onClick={handlePlayAllGrammar}
                       className={`p-2 rounded-full border transition flex items-center justify-center ${
                         isPlayingAllGrammar
                           ? 'bg-blue-600 text-white border-blue-600'

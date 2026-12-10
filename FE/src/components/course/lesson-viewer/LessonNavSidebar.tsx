@@ -99,7 +99,8 @@ export const LessonNavSidebar: React.FC<LessonNavSidebarProps> = ({
             {courseExams.map((exam) => (
               <Link
                 key={exam.id}
-                to={`/exam/lobby/${exam.id}`}
+                to={`/exams?examId=${exam.id}`}
+                state={{ backTo: `${location.pathname}${location.search}` }}
                 className="flex items-center justify-between p-2 rounded-lg bg-surface border border-gray-200/80 hover:border-indigo-400 hover:shadow-xs transition text-xs group"
               >
                 <div className="flex items-center gap-2 min-w-0">

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { Users, BookOpen, GraduationCap, ArrowRight, LogIn, Award, FileCheck, Clock, Crown } from 'lucide-react'
+import { Users, BookOpen, GraduationCap, ArrowRight, LogIn, Award, FileCheck, Clock, Crown, Lock } from 'lucide-react'
 import { Button as AntdButton, Tooltip } from 'antd'
 import { PageHeader, LoadingState, BackButton } from '@/components/common'
 import { CourseContentUpdateNotice, LessonOutlineList } from '@/components/course'
@@ -242,13 +242,21 @@ export const CourseDetailPage: React.FC = () => {
                       Tổng số câu: <strong className="text-gray-700">{exam.totalQuestions}</strong> câu • Điểm tối đa: <strong className="text-gray-700">{exam.totalScaledMaxScore || 180}</strong>
                     </p>
                   </div>
-                  <Link
-                    to={`/exam/lobby/${exam.id}`}
-                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition shadow-xs"
-                  >
-                    <FileCheck className="w-4 h-4" />
-                    Vào phòng thi thử
-                  </Link>
+                  {canOpenLessons ? (
+                    <Link
+                      to={`/exams?examId=${exam.id}`}
+                      state={{ backTo: `/courses/${courseId}` }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition shadow-xs"
+                    >
+                      <FileCheck className="w-4 h-4" />
+                      Vào phòng thi thử
+                    </Link>
+                  ) : (
+                    <p className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-gray-100 text-gray-500 text-xs font-semibold">
+                      <Lock className="w-4 h-4" />
+                      {isLockedForNonPro ? 'Cần gói PRO để thi' : 'Đăng ký khóa học để vào thi'}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
