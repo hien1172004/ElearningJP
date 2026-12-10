@@ -49,6 +49,11 @@ export interface VocabularySummary {
   exampleVi?: string
 }
 
+/** Kết quả tra cứu nhanh popup (id = null khi fallback sang thẻ Chữ Hán đơn). */
+export type QuickLookupItem = Omit<VocabularySummary, 'id'> & {
+  id: number | null
+}
+
 export interface VocabularyDetail extends VocabularySummary {
   meaningEn?: string
   exampleJp?: string
