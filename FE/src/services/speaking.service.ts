@@ -1,6 +1,7 @@
 import { axiosClient } from './api/axiosClient'
 import { aiFetch } from './ai.service'
 import { storage } from '@/utils/storage'
+import { emitPaywallTrigger } from '@/utils/paywallEvents'
 import type { PageResponse } from '@/types/api.types'
 import type {
   AiScenario,
@@ -141,12 +142,20 @@ export const speakingService = {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Accept: 'text/event-stream',
+            // Kèm application/json để đọc được lỗi nghiệp vụ trả về trước khi mở luồng
+            Accept: 'text/event-stream, application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify({ message }),
           signal: controller.signal,
         })
+
+        // fetch không đi qua interceptor của axiosClient nên tự mở paywall (hết gói PRO / hết token)
+        if (response.status === 402) {
+          const body = (await response.json().catch(() => null)) as { message?: string } | null
+          emitPaywallTrigger({ reason: body?.message })
+          throw new Error(body?.message || 'Tính năng yêu cầu gói PRO')
+        }
 
         if (!response.ok) {
           throw new Error(`Lỗi kết nối máy chủ: ${response.status} ${response.statusText}`)
