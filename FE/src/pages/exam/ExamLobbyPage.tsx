@@ -1,9 +1,9 @@
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock'
 import { toast } from 'sonner'
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { QUERY_KEYS } from '@/lib/queryKeys'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { BackButton } from '@/components/common'
 import { examService } from '@/services'
 import type { ExamSummary, ExamDetail, JlptLevel, AttemptType } from '@/types'
@@ -29,7 +29,11 @@ export const ExamLobbyPage: React.FC = () => {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   // Trang gọi tới có thể gửi kèm state.backTo để hiện nút quay lại (vd: quản lý đề thi)
-  const backTo = (useLocation().state as { backTo?: string } | null)?.backTo
+  const location = useLocation()
+  const backTo = (location.state as { backTo?: string } | null)?.backTo
+  // ?examId= : trang khóa học / bài học gửi sang để mở sẵn hộp chọn chế độ của đề đó
+  const [searchParams, setSearchParams] = useSearchParams()
+  const linkedExamId = Number(searchParams.get('examId')) || null
   const user = useAuthStore((s) => s.user)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const isTeacherOrAdmin = checkTeacherOrAdmin(user)
@@ -129,7 +133,7 @@ export const ExamLobbyPage: React.FC = () => {
     })
   }, [exams, statusFilter, userExamStatusMap])
 
-  const handleOpenStartModal = async (examSummary: ExamSummary) => {
+  const handleOpenStartModal = async (examId: number) => {
     // Nếu chưa đăng nhập thì hiển thị modal yêu cầu đăng nhập
     if (!isAuthenticated) {
       setShowLoginModal(true)
@@ -137,9 +141,14 @@ export const ExamLobbyPage: React.FC = () => {
     }
 
     try {
-      setLoadingDetailId(examSummary.id)
-      const res = await examService.getExamDetail(examSummary.id)
+      setLoadingDetailId(examId)
+      const res = await examService.getExamDetail(examId)
       if (res.data) {
+        // Mở bằng link thì chưa qua nút khóa PRO trên thẻ đề → kiểm tra lại ở đây
+        if (Boolean(res.data.isPremium ?? res.data.premium) && !isPro) {
+          handleUnlockPremium(res.data)
+          return
+        }
         setSelectedExam(res.data)
         setAttemptType('FULL_EXAM')
         setSelectedSectionId(null)
@@ -160,6 +169,15 @@ export const ExamLobbyPage: React.FC = () => {
       `Đề thi "${exam.title}" thuộc gói hội viên PRO. Nâng cấp ngay để mở khóa toàn bộ kho đề thi JLPT N5 ~ N1 chuẩn hóa!`,
     )
   }
+
+  useEffect(() => {
+    if (!linkedExamId) return
+    // Gỡ tham số để đóng hộp rồi tải lại trang không bị mở lại
+    setSearchParams({}, { replace: true, state: location.state })
+    void handleOpenStartModal(linkedExamId)
+    // Chỉ chạy khi link đổi đề
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedExamId])
 
   const handleStartExam = async () => {
     if (!selectedExam) return
@@ -406,7 +424,7 @@ export const ExamLobbyPage: React.FC = () => {
                         ) : (
                           <button
                             type="button"
-                            onClick={() => handleOpenStartModal(exam)}
+                            onClick={() => handleOpenStartModal(exam.id)}
                             disabled={loadingDetailId === exam.id}
                             className="px-5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-60"
                           >
