@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom'
 import { Sidebar, TopBar, Footer } from '@/components/layout'
 import { AuthModal } from '@/components/auth'
 import { PaywallModal } from '@/components/subscription'
+import { QuickLookupPopover } from '@/components/dictionary'
 import { useSidebarStore } from '@/stores'
 import { useNotificationSocket, useWebPush } from '@/hooks'
 import { cn } from '@/utils/cn'
@@ -67,6 +68,7 @@ export const MainLayout: React.FC = () => {
       {/* Mount AuthModal 1 lần ở layout root để mở từ bất kỳ đâu */}
       <AuthModal />
       <PaywallModal />
+      <QuickLookupPopover />
     </div>
   )
 }

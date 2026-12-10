@@ -8,4 +8,10 @@ public interface TranslationService {
     TranslateResponse translate(TranslateRequest request);
 
     String translateJapaneseToVietnamese(String textJa);
+
+    /**
+     * Dịch tự động nhanh Nhật → Việt (dùng Google Translate, KHÔNG tốn token Gemini).
+     * Trả về null nếu không dịch được.
+     */
+    String translateAutoJaToVi(String textJa);
 }

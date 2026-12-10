@@ -4,6 +4,7 @@ import type {
   PageResponse,
   DictionaryUnifiedSearch,
   VocabularySummary,
+  QuickLookupItem,
   VocabularyDetail,
   KanjiSummary,
   KanjiDetail,
@@ -85,7 +86,7 @@ export const dictionaryService = {
   },
 
   // Tra cứu nhanh popup
-  quickLookup: async (text: string): Promise<ApiResponse<VocabularySummary[]>> => {
+  quickLookup: async (text: string): Promise<ApiResponse<QuickLookupItem[]>> => {
     return axiosClient.get('/dictionary/quick-lookup', { params: { text } })
   },
 

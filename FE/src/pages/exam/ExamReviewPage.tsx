@@ -18,6 +18,7 @@ import {
   Star,
 } from 'lucide-react'
 import { BackButton } from '@/components/common'
+import { QuickLookupPopover } from '@/components/dictionary'
 
 export const ExamReviewPage: React.FC = () => {
   const { attemptId } = useParams<{ attemptId: string }>()
@@ -831,6 +832,7 @@ export const ExamReviewPage: React.FC = () => {
           </div>
         </div>
       )}
+      <QuickLookupPopover />
     </div>
   )
 }
