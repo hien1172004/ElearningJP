@@ -1,0 +1,280 @@
+name: CI/CD Deploy ElearningJP to VPS (GHCR)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      services:
+        description: "Chọn service cần build & deploy"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - "all"
+          - "fe"
+          - "be"
+          - "ai"
+          - "infra"
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # ------------------------------------------------------------------
+  # 1. Phát hiện thư mục nào thay đổi để chỉ build & deploy đúng service đó
+  # ------------------------------------------------------------------
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      fe: ${{ steps.result.outputs.fe }}
+      be: ${{ steps.result.outputs.be }}
+      ai: ${{ steps.result.outputs.ai }}
+      infra: ${{ steps.result.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check changed paths
+        id: filter
+        if: github.event_name == 'push'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            fe:
+              - 'FE/**'
+            be:
+              - 'BE/elearningJP/**'
+            ai:
+              - 'AI/**'
+            infra:
+              - 'docker-compose.prod.yml'
+              - 'Caddyfile'
+
+      - name: Resolve target services
+        id: result
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TARGET="${{ inputs.services }}"
+            echo "fe=$([ "$TARGET" = "all" ] || [ "$TARGET" = "fe" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+            echo "be=$([ "$TARGET" = "all" ] || [ "$TARGET" = "be" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+            echo "ai=$([ "$TARGET" = "all" ] || [ "$TARGET" = "ai" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+            echo "infra=$([ "$TARGET" = "all" ] || [ "$TARGET" = "infra" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          else
+            echo "fe=${{ steps.filter.outputs.fe || 'false' }}" >> "$GITHUB_OUTPUT"
+            echo "be=${{ steps.filter.outputs.be || 'false' }}" >> "$GITHUB_OUTPUT"
+            echo "ai=${{ steps.filter.outputs.ai || 'false' }}" >> "$GITHUB_OUTPUT"
+            echo "infra=${{ steps.filter.outputs.infra || 'false' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ------------------------------------------------------------------
+  # 2. CI: Kiểm tra nhanh trước khi build Docker image
+  # ------------------------------------------------------------------
+  ci-fe:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.fe == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: FE
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: FE/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  ci-be:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.be == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: BE/elearningJP
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: mvn -B test-compile
+
+  ci-ai:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.ai == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: AI
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install --no-cache-dir pytest fastapi httpx pydantic numpy pillow python-multipart python-dotenv
+      - run: python -m pytest tests/test_auth.py tests/test_stroke_evaluator.py -v
+
+  # ------------------------------------------------------------------
+  # 3. Build Docker Images trên GitHub & Push lên GHCR (ghcr.io)
+  # ------------------------------------------------------------------
+  build-and-push:
+    needs: [detect-changes, ci-fe, ci-be, ci-ai]
+    if: |
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (needs.detect-changes.outputs.fe == 'true' || needs.detect-changes.outputs.be == 'true' || needs.detect-changes.outputs.ai == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image prefix
+        id: meta
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          REPO=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
+          echo "prefix=${{ env.REGISTRY }}/${OWNER}/${REPO}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push Frontend Image
+        if: needs.detect-changes.outputs.fe == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./FE
+          file: ./FE/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.prefix }}-fe:latest
+            ${{ steps.meta.outputs.prefix }}-fe:${{ github.sha }}
+          build-args: |
+            VITE_API_BASE_URL=${{ vars.VITE_API_BASE_URL }}
+            VITE_AI_API_URL=${{ vars.VITE_AI_API_URL }}
+            VITE_WS_URL=${{ vars.VITE_WS_URL }}
+            VITE_GOOGLE_CLIENT_ID=${{ vars.VITE_GOOGLE_CLIENT_ID }}
+            VITE_VAPID_PUBLIC_KEY=${{ vars.VITE_VAPID_PUBLIC_KEY }}
+          cache-from: type=gha,scope=fe
+          cache-to: type=gha,mode=max,scope=fe
+
+      - name: Build & Push Backend Image
+        if: needs.detect-changes.outputs.be == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./BE/elearningJP
+          file: ./BE/elearningJP/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.prefix }}-be:latest
+            ${{ steps.meta.outputs.prefix }}-be:${{ github.sha }}
+          cache-from: type=gha,scope=be
+          cache-to: type=gha,mode=max,scope=be
+
+      - name: Build & Push AI Image
+        if: needs.detect-changes.outputs.ai == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./AI
+          file: ./AI/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.prefix }}-ai:latest
+            ${{ steps.meta.outputs.prefix }}-ai:${{ github.sha }}
+          cache-from: type=gha,scope=ai
+          cache-to: type=gha,mode=max,scope=ai
+
+  # ------------------------------------------------------------------
+  # 4. SSH vào VPS: Backup DB, Pull image mới, Restart đúng service thay đổi
+  # ------------------------------------------------------------------
+  deploy-vps:
+    needs: [detect-changes, ci-fe, ci-be, ci-ai, build-and-push]
+    if: |
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (
+        needs.build-and-push.result == 'success' ||
+        (
+          needs.build-and-push.result == 'skipped' &&
+          needs.detect-changes.outputs.fe != 'true' &&
+          needs.detect-changes.outputs.be != 'true' &&
+          needs.detect-changes.outputs.ai != 'true' &&
+          needs.detect-changes.outputs.infra == 'true'
+        )
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to VPS over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_FE: ${{ needs.detect-changes.outputs.fe }}
+          DEPLOY_BE: ${{ needs.detect-changes.outputs.be }}
+          DEPLOY_AI: ${{ needs.detect-changes.outputs.ai }}
+          DEPLOY_INFRA: ${{ needs.detect-changes.outputs.infra }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          envs: DEPLOY_FE,DEPLOY_BE,DEPLOY_AI,DEPLOY_INFRA,GHCR_USER,GHCR_TOKEN
+          script: |
+            set -euo pipefail
+            cd /opt/elearningjp
+
+            # 1. Đồng bộ docker-compose.prod.yml & Caddyfile mới nhất
+            git fetch origin main
+            git pull --ff-only origin main
+
+            # 2. Đăng nhập GHCR để pull image mới (dùng PAT read:packages nếu repo/package private)
+            if [ -n "${GHCR_TOKEN:-}" ]; then
+              echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            fi
+
+            # 3. Backup nhanh PostgreSQL trước khi cập nhật Backend (phòng migration mới)
+            if [ "$DEPLOY_BE" = "true" ] && docker ps --format '{{.Names}}' | grep -q '^elearning_postgres$'; then
+              mkdir -p "$HOME/backups"
+              docker exec elearning_postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+                | gzip > "$HOME/backups/pre_deploy_$(date +%F_%H%M%S).sql.gz"
+              find "$HOME/backups" -name "pre_deploy_*.sql.gz" -mtime +7 -delete
+            fi
+
+            # 4. Chỉ pull & recreate đúng các service có thay đổi (KHÔNG đụng postgres & redis)
+            SERVICES=""
+            [ "$DEPLOY_FE" = "true" ] && SERVICES="$SERVICES frontend"
+            [ "$DEPLOY_BE" = "true" ] && SERVICES="$SERVICES backend"
+            [ "$DEPLOY_AI" = "true" ] && SERVICES="$SERVICES ai"
+
+            if [ -n "$SERVICES" ]; then
+              docker compose -f docker-compose.prod.yml --env-file .env.prod pull $SERVICES
+              docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-deps $SERVICES
+            fi
+
+            if [ "$DEPLOY_INFRA" = "true" ]; then
+              docker compose -f docker-compose.prod.yml --env-file .env.prod up -d caddy
+              docker exec elearning_caddy caddy reload --config /etc/caddy/Caddyfile || true
+            fi
+
+            # 5. Dọn Docker image cũ để tránh đầy ổ cứng VPS
+            docker image prune -f
+            docker compose -f docker-compose.prod.yml --env-file .env.prod ps

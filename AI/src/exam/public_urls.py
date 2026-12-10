@@ -4,7 +4,8 @@ URL công khai của các file tĩnh (ảnh/audio trích xuất từ đề thi) 
 Các URL này được lưu vào DB khi giáo viên lưu đề, nên phải trỏ đúng domain thật khi deploy.
 Đọc biến môi trường tại thời điểm gọi (không đọc lúc import) để không phụ thuộc thứ tự load_dotenv.
 
-- AI_PUBLIC_BASE_URL: địa chỉ công khai của AI service, vd https://ai.elearningjp.id.vn
+- AI_PUBLIC_URL: địa chỉ công khai của AI service (cùng tên biến với .env.prod / docker-compose.prod.yml),
+  vd https://yourdomain.com/ai
 - APP_IMAGE_BASE_URL: (tùy chọn) ghi đè riêng đường dẫn ảnh, giữ tương thích cấu hình cũ
 """
 
@@ -14,7 +15,7 @@ DEFAULT_PUBLIC_BASE_URL = "http://localhost:8000"
 
 
 def public_base_url() -> str:
-    return (os.environ.get("AI_PUBLIC_BASE_URL") or DEFAULT_PUBLIC_BASE_URL).strip().rstrip("/")
+    return (os.environ.get("AI_PUBLIC_URL") or "").strip().rstrip("/") or DEFAULT_PUBLIC_BASE_URL
 
 
 def image_base_url() -> str:
