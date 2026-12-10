@@ -161,6 +161,55 @@ export const DictionaryPage: React.FC = () => {
   const [grammarPageIndex, setGrammarPageIndex] = useState<number>(0)
   const [isLoadingGrammar, setIsLoadingGrammar] = useState<boolean>(false)
 
+  /**
+   * Trang chi tiết đứng yên khi đang gõ / chuyển trang kết quả. Chỉ khi user chủ động (Enter, đổi tab,
+   * đổi cấp độ, bấm từ gợi ý sẵn…) thì bật cờ này để mở mục đầu của danh sách kế tiếp.
+   */
+  const openFirstRef = useRef(false)
+  /** Tăng mỗi lần tra chủ động để tra lại ngay cả khi từ khóa không đổi. */
+  const [searchNonce, setSearchNonce] = useState(0)
+  const selectedRef = useRef<{ vocab: number | null; kanji: string | null; grammar: number | null }>({
+    vocab: null,
+    kanji: null,
+    grammar: null,
+  })
+  useEffect(() => {
+    selectedRef.current = { vocab: selectedVocabId, kanji: selectedKanjiChar, grammar: selectedGrammarId }
+  }, [selectedVocabId, selectedKanjiChar, selectedGrammarId])
+
+  /**
+   * Tra ngay `q`, không chờ debounce và không mở dropdown gợi ý.
+   * `picked`: user đã chọn đúng 1 mục (caller tự mở chi tiết) → không thay bằng mục đầu danh sách.
+   */
+  const submitSearch = (q: string, tab?: TabType, picked = false) => {
+    suppressDropdownRef.current = true
+    pendingSelectRef.current = null
+    openFirstRef.current = !picked
+    setIsDropdownOpen(false)
+    setKeyword(q)
+    setDebouncedKeyword(q.trim())
+    if (tab) setActiveTab(tab)
+    setSearchNonce((n) => n + 1)
+  }
+
+  const changeTab = (tab: TabType) => {
+    if (tab !== activeTab) openFirstRef.current = true
+    setActiveTab(tab)
+  }
+
+  const changeLevel = (level: JlptLevel | undefined) => {
+    if (level !== selectedLevel) openFirstRef.current = true
+    setSelectedLevel(level)
+  }
+
+  // Xoá trắng ô tìm kiếm → lần tra sau mở lại từ mục đầu
+  useEffect(() => {
+    if (keyword.trim() || selectedLevel !== undefined) return
+    setSelectedVocabId(null)
+    setSelectedKanjiChar(null)
+    setSelectedGrammarId(null)
+  }, [keyword, selectedLevel])
+
   // Đọc lịch sử từ localStorage khi khởi động
   useEffect(() => {
     try {
@@ -177,10 +226,8 @@ export const DictionaryPage: React.FC = () => {
   useEffect(() => {
     const q = searchParams.get(QP_KEYWORD)
     if (q) {
-      // Đến từ URL (VD: bấm 1 từ ở trang Tiến độ) → không tự mở dropdown.
-      suppressDropdownRef.current = true
-      setIsDropdownOpen(false)
-      if (q !== keyword) setKeyword(q)
+      // Đến từ URL (VD: bấm 1 từ ở trang Tiến độ) → tra luôn, không tự mở dropdown.
+      submitSearch(q, undefined, Boolean(readUrlSelection(searchParams)))
     }
     const t = TAB_FROM_PARAM[searchParams.get(QP_TAB) ?? '']
     if (t) setActiveTab(t)
@@ -222,6 +269,14 @@ export const DictionaryPage: React.FC = () => {
       return updated
     })
   }
+
+  // Lịch sử chỉ lưu mục thật sự được mở chi tiết; `keyword` là chính mục đó để bấm lại ra đúng nó
+  const rememberVocab = (v: { word: string; hiragana?: string; meaningVi?: string }) =>
+    saveToHistory({ tab: 'vocab', keyword: v.word, title: v.word, subtitle: v.hiragana, meaning: v.meaningVi })
+  const rememberKanji = (k: { character: string; hanViet?: string; meaningVi?: string }) =>
+    saveToHistory({ tab: 'kanji', keyword: k.character, title: k.character, subtitle: k.hanViet, meaning: k.meaningVi })
+  const rememberGrammar = (g: { title: string; meaningVi?: string }) =>
+    saveToHistory({ tab: 'grammar', keyword: g.title, title: g.title, meaning: g.meaningVi })
 
   // Xoá một mục trong lịch sử
   const removeHistoryItem = (id: string, e: React.MouseEvent) => {
@@ -281,7 +336,7 @@ export const DictionaryPage: React.FC = () => {
     setVocabPageIndex(0)
     setKanjiPageIndex(0)
     setGrammarPageIndex(0)
-  }, [debouncedKeyword, selectedLevel, activeTab])
+  }, [debouncedKeyword, selectedLevel, activeTab, searchNonce])
 
   // Kiểm tra xem người dùng đã thực hiện tra cứu chưa
   const hasSearched = debouncedKeyword.length > 0 || selectedLevel !== undefined
@@ -308,20 +363,15 @@ export const DictionaryPage: React.FC = () => {
           setVocabPage(res.data)
           const items = res.data.items ?? []
           const pending = takePendingSelection(pendingSelectRef, 'vocab', debouncedKeyword)
-          if (items.length > 0) {
-            setSelectedVocabId(pending?.id ?? items[0].id)
-            if (debouncedKeyword) {
-              saveToHistory({
-                tab: 'vocab',
-                keyword: debouncedKeyword,
-                title: items[0].word,
-                subtitle: items[0].hiragana,
-                meaning: items[0].meaningVi,
-              })
-            }
-          } else {
-            setSelectedVocabId(pending?.id ?? null)
+          if (pending?.id) {
+            setSelectedVocabId(pending.id)
+            const matched = items.find((i) => i.id === pending.id)
+            if (matched) rememberVocab(matched)
+          } else if (items.length > 0 && (openFirstRef.current || selectedRef.current.vocab === null)) {
+            setSelectedVocabId(items[0].id)
+            rememberVocab(items[0])
           }
+          openFirstRef.current = false
         }
       })
       .catch((err) => console.error('Lỗi tìm kiếm từ vựng:', err))
@@ -332,7 +382,7 @@ export const DictionaryPage: React.FC = () => {
     return () => {
       isMounted = false
     }
-  }, [debouncedKeyword, selectedLevel, activeTab, vocabPageIndex, hasSearched])
+  }, [debouncedKeyword, selectedLevel, activeTab, vocabPageIndex, hasSearched, searchNonce])
 
   // 2. Fetch danh sách Hán tự khi có từ khóa hoặc bộ lọc JLPT
   useEffect(() => {
@@ -356,20 +406,15 @@ export const DictionaryPage: React.FC = () => {
           setKanjiPage(res.data)
           const items = res.data.items ?? []
           const pending = takePendingSelection(pendingSelectRef, 'kanji', debouncedKeyword)
-          if (items.length > 0) {
-            setSelectedKanjiChar(pending?.char ?? items[0].character)
-            if (debouncedKeyword) {
-              saveToHistory({
-                tab: 'kanji',
-                keyword: debouncedKeyword,
-                title: items[0].character,
-                subtitle: items[0].hanViet,
-                meaning: items[0].meaningVi,
-              })
-            }
-          } else {
-            setSelectedKanjiChar(pending?.char ?? null)
+          if (pending?.char) {
+            setSelectedKanjiChar(pending.char)
+            const matched = items.find((i) => i.character === pending.char)
+            if (matched) rememberKanji(matched)
+          } else if (items.length > 0 && (openFirstRef.current || selectedRef.current.kanji === null)) {
+            setSelectedKanjiChar(items[0].character)
+            rememberKanji(items[0])
           }
+          openFirstRef.current = false
         }
       })
       .catch((err) => console.error('Lỗi tìm kiếm Hán tự:', err))
@@ -380,7 +425,7 @@ export const DictionaryPage: React.FC = () => {
     return () => {
       isMounted = false
     }
-  }, [debouncedKeyword, selectedLevel, activeTab, kanjiPageIndex, hasSearched])
+  }, [debouncedKeyword, selectedLevel, activeTab, kanjiPageIndex, hasSearched, searchNonce])
 
   // 3. Fetch danh sách Ngữ pháp khi có từ khóa hoặc bộ lọc JLPT
   useEffect(() => {
@@ -404,19 +449,15 @@ export const DictionaryPage: React.FC = () => {
           setGrammarPage(res.data)
           const items = res.data.items ?? []
           const pending = takePendingSelection(pendingSelectRef, 'grammar', debouncedKeyword)
-          if (items.length > 0) {
-            setSelectedGrammarId(pending?.id ?? items[0].id)
-            if (debouncedKeyword) {
-              saveToHistory({
-                tab: 'grammar',
-                keyword: debouncedKeyword,
-                title: items[0].title,
-                meaning: items[0].meaningVi,
-              })
-            }
-          } else {
-            setSelectedGrammarId(pending?.id ?? null)
+          if (pending?.id) {
+            setSelectedGrammarId(pending.id)
+            const matched = items.find((i) => i.id === pending.id)
+            if (matched) rememberGrammar(matched)
+          } else if (items.length > 0 && (openFirstRef.current || selectedRef.current.grammar === null)) {
+            setSelectedGrammarId(items[0].id)
+            rememberGrammar(items[0])
           }
+          openFirstRef.current = false
         }
       })
       .catch((err) => console.error('Lỗi tìm kiếm ngữ pháp:', err))
@@ -427,7 +468,7 @@ export const DictionaryPage: React.FC = () => {
     return () => {
       isMounted = false
     }
-  }, [debouncedKeyword, selectedLevel, activeTab, grammarPageIndex, hasSearched])
+  }, [debouncedKeyword, selectedLevel, activeTab, grammarPageIndex, hasSearched, searchNonce])
 
   // Mỗi lần đổi chữ Hán → reset id đã resolve (id mới sẽ được set lại
   // bởi callback onIdResolved của KanjiDetailPanel).
@@ -461,9 +502,7 @@ export const DictionaryPage: React.FC = () => {
 
   // Xử lý khi chọn một mục từ gợi ý Dropdown
   const handleSelectSuggestion = (type: TabType, query: string, targetId?: number, char?: string) => {
-    setIsDropdownOpen(false)
-    setKeyword(query)
-    setActiveTab(type)
+    submitSearch(query, type, true)
     if (type === 'vocab' && targetId) setSelectedVocabId(targetId)
     if (type === 'kanji' && char) setSelectedKanjiChar(char)
     if (type === 'grammar' && targetId) setSelectedGrammarId(targetId)
@@ -471,8 +510,7 @@ export const DictionaryPage: React.FC = () => {
 
   // Xử lý chọn mục từ lịch sử tra cứu
   const handleSelectHistory = (item: SearchHistoryItem) => {
-    setActiveTab(item.tab)
-    setKeyword(item.keyword)
+    submitSearch(item.keyword, item.tab)
   }
 
   // =========================================================================
@@ -536,7 +574,9 @@ export const DictionaryPage: React.FC = () => {
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
-                      setIsDropdownOpen(false)
+                      // Enter để chốt chữ của bộ gõ IME (かんじ → 漢字) không phải lệnh tra
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                      submitSearch(keyword)
                     }
                   }}
                   placeholder={tabConfig.placeholder}
@@ -589,7 +629,7 @@ export const DictionaryPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setIsDropdownOpen(false)}
+                onClick={() => submitSearch(keyword)}
                 className="h-11 px-5 rounded-lg bg-ai hover:bg-ai/90 active:scale-[0.98] text-white text-sm font-semibold transition shrink-0 shadow-2xs cursor-pointer"
               >
                 Tìm kiếm
@@ -610,7 +650,10 @@ export const DictionaryPage: React.FC = () => {
                       {suggestions.vocabularies.map((v) => (
                         <div
                           key={v.id}
-                          onClick={() => handleSelectSuggestion('vocab', v.word, v.id)}
+                          onClick={() => {
+                            handleSelectSuggestion('vocab', v.word, v.id)
+                            rememberVocab(v)
+                          }}
                           className="px-3 py-2 rounded-md hover:bg-indigo-50/80 cursor-pointer flex items-center justify-between gap-2 transition"
                         >
                           <div className="flex items-baseline gap-2">
@@ -642,7 +685,10 @@ export const DictionaryPage: React.FC = () => {
                       {suggestions.kanjis.map((k) => (
                         <div
                           key={k.id}
-                          onClick={() => handleSelectSuggestion('kanji', k.character, undefined, k.character)}
+                          onClick={() => {
+                            handleSelectSuggestion('kanji', k.character, undefined, k.character)
+                            rememberKanji(k)
+                          }}
                           className="px-3 py-2 rounded-md hover:bg-amber-50/80 cursor-pointer flex items-center gap-3 transition"
                         >
                           <div className="w-9 h-9 rounded bg-amber-100 text-amber-900 font-serif font-bold text-lg flex items-center justify-center shrink-0">
@@ -674,7 +720,10 @@ export const DictionaryPage: React.FC = () => {
                       {suggestions.grammars.map((g) => (
                         <div
                           key={g.id}
-                          onClick={() => handleSelectSuggestion('grammar', g.title, g.id)}
+                          onClick={() => {
+                            handleSelectSuggestion('grammar', g.title, g.id)
+                            rememberGrammar(g)
+                          }}
                           className="px-3 py-2 rounded-md hover:bg-purple-50/80 cursor-pointer flex items-center justify-between gap-2 transition"
                         >
                           <div className="flex items-center gap-2">
@@ -720,7 +769,7 @@ export const DictionaryPage: React.FC = () => {
               <button
                 key={key}
                 type="button"
-                onClick={() => setActiveTab(key)}
+                onClick={() => changeTab(key)}
                 className={`px-3.5 py-1.5 rounded-md text-xs transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   activeTab === key
                     ? 'bg-surface text-ai font-bold shadow-2xs'
@@ -739,7 +788,7 @@ export const DictionaryPage: React.FC = () => {
               </span>
               <button
                 type="button"
-                onClick={() => setSelectedLevel(undefined)}
+                onClick={() => changeLevel(undefined)}
                 className={`px-2.5 py-1 rounded-md text-xs font-semibold transition whitespace-nowrap cursor-pointer ${
                   selectedLevel === undefined
                     ? 'bg-slate-900 text-kinari shadow-2xs'
@@ -752,7 +801,7 @@ export const DictionaryPage: React.FC = () => {
                 <button
                   key={lvl}
                   type="button"
-                  onClick={() => setSelectedLevel(selectedLevel === lvl ? undefined : lvl)}
+                  onClick={() => changeLevel(selectedLevel === lvl ? undefined : lvl)}
                   className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
                     selectedLevel === lvl
                       ? 'bg-ai text-white shadow-2xs'
@@ -803,7 +852,10 @@ export const DictionaryPage: React.FC = () => {
                     return (
                       <div
                         key={v.id}
-                        onClick={() => setSelectedVocabId(v.id)}
+                        onClick={() => {
+                          setSelectedVocabId(v.id)
+                          rememberVocab(v)
+                        }}
                         className={`p-3.5 rounded-md border transition cursor-pointer select-none ${isSelected
                           ? 'bg-indigo-50/90 border-indigo-500 shadow-xs ring-2 ring-indigo-200'
                           : 'bg-surface border-gray-200/80 hover:border-indigo-300 hover:bg-slate-50/60'
@@ -858,7 +910,10 @@ export const DictionaryPage: React.FC = () => {
                     return (
                       <div
                         key={k.id}
-                        onClick={() => setSelectedKanjiChar(k.character)}
+                        onClick={() => {
+                          setSelectedKanjiChar(k.character)
+                          rememberKanji(k)
+                        }}
                         className={`p-3 rounded-md border transition cursor-pointer flex items-center justify-between gap-3 ${isSelected
                           ? 'bg-indigo-50/90 border-indigo-500 shadow-xs ring-2 ring-indigo-200'
                           : 'bg-surface border-gray-200/80 hover:border-indigo-300 hover:bg-slate-50/60'
@@ -913,7 +968,10 @@ export const DictionaryPage: React.FC = () => {
                     return (
                       <div
                         key={g.id}
-                        onClick={() => setSelectedGrammarId(g.id)}
+                        onClick={() => {
+                          setSelectedGrammarId(g.id)
+                          rememberGrammar(g)
+                        }}
                         className={`p-3.5 rounded-md border transition cursor-pointer ${isSelected
                           ? 'bg-purple-50/90 border-purple-500 shadow-xs ring-2 ring-purple-200'
                           : 'bg-surface border-gray-200/80 hover:border-purple-300 hover:bg-slate-50/60'
@@ -1023,9 +1081,7 @@ export const DictionaryPage: React.FC = () => {
                 <VocabDetailPanel
                   vocabId={selectedVocabId}
                   onSelectKanji={(char) => {
-                    setIsDropdownOpen(false)
-                    setActiveTab('kanji')
-                    setKeyword(char)
+                    submitSearch(char, 'kanji')
                     window.scrollTo({ top: 0, behavior: 'smooth' })
                   }}
                 />
@@ -1043,10 +1099,9 @@ export const DictionaryPage: React.FC = () => {
                 <KanjiDetailPanel
                   character={selectedKanjiChar}
                   onSelectVocab={(vId, word) => {
-                    setIsDropdownOpen(false)
-                    setActiveTab('vocab')
-                    setKeyword(word)
+                    submitSearch(word, 'vocab', true)
                     setSelectedVocabId(vId)
+                    rememberVocab({ word })
                     window.scrollTo({ top: 0, behavior: 'smooth' })
                   }}
                   onIdResolved={(id) => setSelectedKanjiId(id)}
@@ -1194,7 +1249,7 @@ export const DictionaryPage: React.FC = () => {
                     <button
                       key={tag}
                       type="button"
-                      onClick={() => setKeyword(tag)}
+                      onClick={() => submitSearch(tag)}
                       className="px-2.5 py-1 rounded-md border border-suna bg-surface text-xs font-medium text-sumi hover:border-ai/50 hover:text-ai hover:bg-kamenozoki/40 transition shadow-2xs cursor-pointer"
                     >
                       {tag}
@@ -1228,8 +1283,8 @@ export const DictionaryPage: React.FC = () => {
                     key={item.level}
                     type="button"
                     onClick={() => {
-                      setActiveTab('vocab')
-                      setSelectedLevel(item.level as JlptLevel)
+                      changeTab('vocab')
+                      changeLevel(item.level as JlptLevel)
                     }}
                     className={`text-left p-3 rounded-lg border border-suna/80 bg-surface hover:border-ai/40 hover:bg-kamenozoki/20 hover:-translate-y-0.5 transition-all shadow-2xs cursor-pointer group ${item.badge}`}
                   >
@@ -1264,8 +1319,7 @@ export const DictionaryPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setActiveTab('kanji')
-                setKeyword('日')
+                submitSearch('日', 'kanji')
               }}
               className="group w-full text-left p-3.5 rounded-xl bg-surface border border-suna/80 hover:border-ai/50 hover:shadow-xs transition-all cursor-pointer flex items-start gap-3.5"
             >
@@ -1293,8 +1347,7 @@ export const DictionaryPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setActiveTab('vocab')
-                setKeyword('食べる')
+                submitSearch('食べる', 'vocab')
               }}
               className="group w-full text-left p-3.5 rounded-xl bg-surface border border-suna/80 hover:border-ai/50 hover:shadow-xs transition-all cursor-pointer flex items-start gap-3.5"
             >
@@ -1355,13 +1408,7 @@ export const DictionaryPage: React.FC = () => {
         isOpen={isAirWritingOpen}
         onClose={() => setIsAirWritingOpen(false)}
         onSelectCharacter={(char) => {
-          setKeyword(char)
-          if (char.length > 1) {
-            setActiveTab('vocab')
-          } else {
-            setActiveTab('kanji')
-          }
-          setIsDropdownOpen(false)
+          submitSearch(char, char.length > 1 ? 'vocab' : 'kanji')
         }}
       />
 
@@ -1369,9 +1416,7 @@ export const DictionaryPage: React.FC = () => {
         isOpen={isHandwritingOpen}
         onClose={() => setIsHandwritingOpen(false)}
         onSelectCharacter={(char) => {
-          setKeyword(char)
-          setActiveTab('kanji')
-          setIsDropdownOpen(false)
+          submitSearch(char, 'kanji')
         }}
       />
 
