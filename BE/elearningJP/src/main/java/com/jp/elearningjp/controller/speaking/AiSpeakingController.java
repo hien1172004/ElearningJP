@@ -84,10 +84,7 @@ public class AiSpeakingController {
 
         emitter.onError(throwable -> log.warn("SSE emitter error for session {}: {}", id, throwable.getMessage()));
 
-        emitter.onCompletion(() -> {
-            subscriptionService.deductTokens(currentUserId, 100);
-        });
-
+        // Trừ token được thực hiện trực tiếp trong AiSpeakingServiceImpl.sendMessageStream sau khi lưu phản hồi AI thành công
         aiSpeakingService.sendMessageStream(currentUserId, id, request, emitter);
         return emitter;
     }
