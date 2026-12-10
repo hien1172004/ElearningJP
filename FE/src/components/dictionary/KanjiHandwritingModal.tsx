@@ -263,7 +263,7 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
             <div>
               <h3 className="text-lg sm:text-xl font-bold text-gray-900">Nhận dạng nét viết tay</h3>
               <p className="text-xs text-gray-500 mt-0.5">
-                Vẽ chữ Kanji hoặc Kana vào khung bên trái để AI gợi ý kết quả
+                Vẽ chữ Kanji hoặc Kana vào khung vẽ để AI gợi ý kết quả
               </p>
             </div>
           </div>
@@ -366,13 +366,9 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
                         handleConfirmSearch(p.char)
                       }}
                       className="group relative flex flex-col items-center justify-center p-3.5 rounded-md border border-gray-200 bg-surface hover:border-indigo-500 hover:bg-indigo-50/50 hover:shadow-md transition active:scale-95"
-                      title={`Độ tin cậy: ${p.percentage}%`}
                     >
                       <span className="text-2xl font-bold text-gray-900 group-hover:text-indigo-600 transition">
                         {p.char}
-                      </span>
-                      <span className="text-[10px] text-gray-400 mt-0.5">
-                        {p.percentage}%
                       </span>
                     </button>
                   ))}
@@ -380,7 +376,7 @@ export const KanjiHandwritingModal: React.FC<KanjiHandwritingModalProps> = ({
               ) : (
                 <div className="py-16 text-center text-gray-400 text-xs">
                   {strokes.length === 0 ? (
-                    <p>Hãy vẽ nét chữ Kanji hoặc Kana vào khung bên trái để nhận dạng.</p>
+                    <p>Hãy vẽ nét chữ Kanji hoặc Kana vào khung vẽ để nhận dạng.</p>
                   ) : isPredicting ? (
                     <div className="flex flex-col items-center gap-2">
                       <Loader2 className="w-5 h-5 text-indigo-600 animate-spin" />

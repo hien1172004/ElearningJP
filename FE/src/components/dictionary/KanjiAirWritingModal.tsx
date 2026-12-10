@@ -918,16 +918,11 @@ export const KanjiAirWritingModal: React.FC<KanjiAirWritingModalProps> = ({
               ctx.fill()
               ctx.stroke()
 
-              // Chữ Kanji và Tỷ lệ %
+              // Chữ Kanji
               ctx.fillStyle = '#ffffff'
               ctx.font = 'bold 16px serif'
               ctx.textAlign = 'left'
               ctx.fillText(preds[i].char, cardX + 10, cardY + 24)
-
-              ctx.font = 'bold 10px system-ui, sans-serif'
-              ctx.fillStyle = isHovered ? '#38bdf8' : '#94a3b8'
-              ctx.textAlign = 'right'
-              ctx.fillText(`${preds[i].percentage.toFixed(0)}%`, cardX + cardW - 10, cardY + 23)
 
               candidateRects.push({
                 x: cardX,
@@ -1652,21 +1647,6 @@ export const KanjiAirWritingModal: React.FC<KanjiAirWritingModalProps> = ({
                       <span className="text-4xl font-serif font-bold text-sumi group-hover:text-ai transition">
                         {predictions[0].char}
                       </span>
-                      <div className="text-right">
-                        <span className="text-base font-bold text-ai">
-                          {predictions[0].percentage.toFixed(1)}%
-                        </span>
-                        <div className="text-[10px] text-nibi">độ tin cậy</div>
-                      </div>
-                    </div>
-
-                    <div className="w-full bg-suna h-2 rounded-full overflow-hidden mt-2">
-                      <div
-                        className="bg-ai h-full rounded-full transition-all duration-300"
-                        style={{
-                          width: `${Math.min(100, Math.max(5, predictions[0].percentage))}%`,
-                        }}
-                      />
                     </div>
 
                     <div className="mt-3 flex items-center gap-2">
@@ -1705,17 +1685,9 @@ export const KanjiAirWritingModal: React.FC<KanjiAirWritingModalProps> = ({
                         <span className="text-2xl font-serif font-bold text-sumi group-hover:text-ai transition">
                           {item.char}
                         </span>
-                        <div className="flex flex-col">
-                          <span className="text-[10px] font-mono text-nibi">
-                            {item.unicode_hex || ''}
-                          </span>
-                          <div className="w-16 bg-suna h-1 rounded-full overflow-hidden mt-1">
-                            <div
-                              className="bg-ai h-full rounded-full"
-                              style={{ width: `${item.percentage}%` }}
-                            />
-                          </div>
-                        </div>
+                        <span className="text-[10px] font-mono text-nibi">
+                          {item.unicode_hex || ''}
+                        </span>
                       </div>
 
                       <div className="flex items-center gap-1.5">
