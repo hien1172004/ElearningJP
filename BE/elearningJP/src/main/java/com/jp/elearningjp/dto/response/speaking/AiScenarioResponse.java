@@ -1,5 +1,6 @@
 package com.jp.elearningjp.dto.response.speaking;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.jp.elearningjp.shared.enums.JlptLevel;
 import lombok.*;
@@ -37,6 +38,9 @@ public class AiScenarioResponse {
 
     private JsonNode tips;
 
+    // Lombok đặt getter là isPremium() nên Jackson sẽ ra "premium" nếu không khai báo tên
+    @Getter(onMethod_ = @JsonProperty("isPremium"))
+    @JsonProperty("isPremium")
     private boolean isPremium;
 
     private boolean isLessonOnly;
