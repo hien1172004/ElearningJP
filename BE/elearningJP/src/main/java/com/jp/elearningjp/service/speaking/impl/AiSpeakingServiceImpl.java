@@ -29,10 +29,8 @@ import com.jp.elearningjp.service.speaking.LlmSpeakingPrompt;
 import com.jp.elearningjp.service.speaking.PromptBuilderService;
 import com.jp.elearningjp.service.speaking.TranslationService;
 import com.jp.elearningjp.service.speaking.mapper.AiSpeakingMapper;
-import com.jp.elearningjp.service.subscription.SubscriptionService;
 import com.jp.elearningjp.shared.enums.AiMessageRole;
 import com.jp.elearningjp.shared.enums.AiPracticeMode;
-import com.jp.elearningjp.shared.util.CurrentUserService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -66,8 +64,6 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
     private final AiSpeakingMapper speakingMapper;
     private final ObjectMapper objectMapper;
     private final PlatformTransactionManager transactionManager;
-    private final SubscriptionService subscriptionService;
-    private final CurrentUserService currentUserService;
 
     @Override
     @Transactional
@@ -90,7 +86,6 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
             }
             AiScenario scenario = scenarioRepository.findById(request.getScenarioId())
                     .orElseThrow(() -> new AppException(ErrorCode.AI_SCENARIO_NOT_FOUND));
-            requirePremiumAccess(scenario, userId);
 
             session = AiSession.builder()
                     .user(user)
@@ -171,7 +166,6 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
             if (!session.getUser().getId().equals(userId)) {
                 throw new AppException(ErrorCode.AI_SESSION_FORBIDDEN);
             }
-            requirePremiumAccess(session.getScenario(), userId);
 
             AiMessage userMsg = AiMessage.builder()
                     .session(session)
@@ -291,7 +285,6 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
         if (!session.getUser().getId().equals(userId)) {
             throw new AppException(ErrorCode.AI_SESSION_FORBIDDEN);
         }
-        requirePremiumAccess(session.getScenario(), userId);
 
         // Save user message
         AiMessage userMsg = AiMessage.builder()
@@ -343,18 +336,6 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
         usageRepository.recordUsage(userId, LocalDate.now(), tokens);
 
         return aiResponse;
-    }
-
-    /**
-     * Kịch bản PRO chỉ cho hội viên PRO luyện (ADMIN / giáo viên được thử). Kiểm tra cả khi gửi tin
-     * để gói hết hạn thì không nói tiếp được trong phiên cũ; vẫn xem lại được lịch sử.
-     */
-    private void requirePremiumAccess(AiScenario scenario, Long userId) {
-        if (scenario != null && scenario.isPremium()
-                && !currentUserService.isTeacherOrAdmin()
-                && !subscriptionService.isUserPro(userId)) {
-            throw new AppException(ErrorCode.PREMIUM_REQUIRED);
-        }
     }
 
     private void updateCompletedTasks(AiSession session, List<Integer> completedTaskIds) {
