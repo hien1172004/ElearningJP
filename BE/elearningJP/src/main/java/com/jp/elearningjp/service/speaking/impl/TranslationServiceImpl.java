@@ -13,6 +13,7 @@ import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClient;
@@ -42,7 +43,11 @@ public class TranslationServiceImpl implements TranslationService {
 
     @PostConstruct
     public void init() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(java.time.Duration.ofSeconds(4));
+        factory.setReadTimeout(java.time.Duration.ofSeconds(6));
         this.restClient = RestClient.builder()
+                .requestFactory(factory)
                 .defaultHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0")
                 .build();
     }
@@ -164,9 +169,29 @@ public class TranslationServiceImpl implements TranslationService {
         }
 
         // 2. Dự phòng: Thử dịch qua Google Translate API
+        String googleResult = translateAutoJaToVi(key);
+        if (googleResult != null) {
+            return googleResult;
+        }
+
+        return "Không có bản dịch tiếng Việt.";
+    }
+
+    @Override
+    public String translateAutoJaToVi(String textJa) {
+        if (textJa == null || textJa.isBlank()) {
+            return null;
+        }
+        String key = textJa.trim();
+        String cached = translationCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+
         try {
-            String encoded = URLEncoder.encode(textJa.trim(), StandardCharsets.UTF_8);
-            java.net.URI googleUri = java.net.URI.create("https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=vi&dt=t&q=" + encoded);
+            String encoded = URLEncoder.encode(key, StandardCharsets.UTF_8);
+            java.net.URI googleUri = java.net.URI.create(
+                    "https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=vi&dt=t&q=" + encoded);
 
             String response = restClient.get()
                     .uri(googleUri)
@@ -191,9 +216,8 @@ public class TranslationServiceImpl implements TranslationService {
                 }
             }
         } catch (Exception e) {
-            log.warn("Google translate fallback error: {}", e.getMessage());
+            log.warn("Google translate auto fallback error: {}", e.getMessage());
         }
-
-        return "Không có bản dịch tiếng Việt.";
+        return null;
     }
 }

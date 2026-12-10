@@ -16,9 +16,12 @@ import com.jp.elearningjp.repository.content.WritingCharacterRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.jp.elearningjp.service.dictionary.DictionaryCacheService;
 import com.jp.elearningjp.service.dictionary.DictionaryService;
+import com.jp.elearningjp.service.speaking.TranslationService;
+import com.atilika.kuromoji.ipadic.Token;
 import com.jp.elearningjp.shared.enums.CharacterType;
 import com.jp.elearningjp.shared.enums.JlptLevel;
 import com.jp.elearningjp.shared.response.PageResponse;
+import com.jp.elearningjp.shared.util.JapaneseReadingService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -45,6 +48,8 @@ public class DictionaryServiceImpl implements DictionaryService {
     GrammarPointRepository grammarPointRepository;
     DictionaryMapper dictionaryMapper;
     DictionaryCacheService dictionaryCache;
+    JapaneseReadingService japaneseReadingService;
+    TranslationService translationService;
 
     // =========================================================================
     // Danh sách / tìm kiếm: đi qua cache Redis (DictionaryCacheService), lần đầu mới tra DB
@@ -88,13 +93,19 @@ public class DictionaryServiceImpl implements DictionaryService {
                 KANA_TYPE, DictionaryCacheService.KANA_TTL, () -> loadKanaMatrix(type));
     }
 
+    private static final int QUICK_LOOKUP_MAX_LEN = 30;
+    private static final int QUICK_LOOKUP_LIMIT = 5;
+    private static final Set<String> QUICK_LOOKUP_NON_CONTENT_POS = Set.of("助詞", "助動詞", "記号");
+
     @Override
     public List<VocabularySummaryResponse> quickLookup(String text) {
-        // Text rỗng: loader trả list rỗng, không cần cache
-        String key = (text == null || text.isBlank()) ? null
-                : DictionaryCacheService.searchKey("quick", text, null, null, null);
+        String clean = sanitizeQuickLookupText(text);
+        if (clean.isEmpty() || clean.length() > QUICK_LOOKUP_MAX_LEN) {
+            return Collections.emptyList();
+        }
+        String key = DictionaryCacheService.searchKey("quick", clean, null, null, null);
         return dictionaryCache.getOrLoad(key, VOCAB_LIST_TYPE, DictionaryCacheService.SEARCH_TTL,
-                () -> loadQuickLookup(text));
+                () -> loadQuickLookup(clean));
     }
 
     @Override
@@ -412,12 +423,140 @@ public class DictionaryServiceImpl implements DictionaryService {
         return resp;
     }
 
-    private List<VocabularySummaryResponse> loadQuickLookup(String text) {
-        if (text == null || text.isBlank()) {
+    private String sanitizeQuickLookupText(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.replaceAll("[\\r\\n\\t]+", " ")
+                .trim()
+                .replaceAll("^[\\s「」『』()（）【】\\[\\]、。・！？,.!?\"'…]+|[\\s「」『』()（）【】\\[\\]、。・！？,.!?\"'…]+$", "")
+                .trim();
+    }
+
+    /**
+     * Tra cứu nhanh cho popup bôi đen:
+     * 1. Khớp chính xác theo word / hiragana.
+     * 2. Nếu là từ chia thể (vd: 食べて, 覚えた, 短くなる), dùng Kuromoji đưa về thể nguyên mẫu (baseForm) rồi tra khớp chính xác.
+     * 3. Nếu chuỗi là 1 chữ Hán đơn (chưa có mục từ vựng độc lập), ưu tiên trả thẻ chữ Hán từ bảng writing_characters (id = null)
+     *    trước khi fallback tìm từ ghép chứa chữ Hán đó.
+     * 4. Fallback tìm gần đúng theo độ liên quan (tối đa 5 mục).
+     */
+    private List<VocabularySummaryResponse> loadQuickLookup(String clean) {
+        if (clean == null || clean.isBlank()) {
             return Collections.emptyList();
         }
-        List<Vocabulary> exactMatches = vocabularyRepository.findExactMatches(text.trim());
-        return dictionaryMapper.toVocabSummaryList(exactMatches);
+
+        // 1. Exact match
+        List<Vocabulary> exactMatches = vocabularyRepository.findExactMatches(clean);
+        if (!exactMatches.isEmpty()) {
+            return dictionaryMapper.toVocabSummaryList(
+                    exactMatches.subList(0, Math.min(exactMatches.size(), QUICK_LOOKUP_LIMIT)));
+        }
+
+        // 2. Kuromoji lemmatization (baseForm) cho động từ / tính từ chia thể
+        List<String> contentBaseForms = new ArrayList<>();
+        List<String> otherBaseForms = new ArrayList<>();
+        try {
+            for (Token token : japaneseReadingService.tokenize(clean)) {
+                String base = token.getBaseForm();
+                if (base == null || base.isBlank() || "*".equals(base) || base.equals(clean)) {
+                    continue;
+                }
+                String pos1 = token.getPartOfSpeechLevel1();
+                if (pos1 != null && QUICK_LOOKUP_NON_CONTENT_POS.contains(pos1)) {
+                    if (!otherBaseForms.contains(base)) otherBaseForms.add(base);
+                } else {
+                    if (!contentBaseForms.contains(base)) contentBaseForms.add(base);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Kuromoji tokenize failed in quickLookup for '{}': {}", clean, e.getMessage());
+        }
+
+        List<String> candidates = new ArrayList<>(contentBaseForms);
+        if (candidates.isEmpty()) {
+            candidates.addAll(otherBaseForms);
+        }
+
+        if (!candidates.isEmpty()) {
+            List<Vocabulary> lemmaMatches = new ArrayList<>();
+            Set<Long> seenIds = new HashSet<>();
+            int checked = 0;
+            for (String base : candidates) {
+                if (checked >= 3 || lemmaMatches.size() >= QUICK_LOOKUP_LIMIT) break;
+                checked++;
+                for (Vocabulary v : vocabularyRepository.findExactMatches(base)) {
+                    if (seenIds.add(v.getId())) {
+                        lemmaMatches.add(v);
+                        if (lemmaMatches.size() >= QUICK_LOOKUP_LIMIT) break;
+                    }
+                }
+            }
+            if (!lemmaMatches.isEmpty()) {
+                return dictionaryMapper.toVocabSummaryList(lemmaMatches);
+            }
+        }
+
+        // 3. Nếu người dùng bôi đen đúng 1 chữ Hán đơn (không có vocab độc lập), ưu tiên trả thông tin Kanji
+        List<String> kanjis = extractKanjiCharacters(clean);
+        if (clean.codePointCount(0, clean.length()) == 1 && kanjis.size() == 1) {
+            List<WritingCharacter> found = writingCharacterRepository.findByCharacterInAndDeletedFalse(kanjis);
+            for (WritingCharacter wc : found) {
+                if (wc.getCharType() == CharacterType.KANJI && wc.isActive()) {
+                    String reading = "";
+                    if (wc.getKunyomi() != null && !wc.getKunyomi().isEmpty()) {
+                        reading = String.join("・", wc.getKunyomi().subList(0, Math.min(2, wc.getKunyomi().size())));
+                    } else if (wc.getOnyomi() != null && !wc.getOnyomi().isEmpty()) {
+                        reading = String.join("・", wc.getOnyomi().subList(0, Math.min(2, wc.getOnyomi().size())));
+                    }
+                    return List.of(VocabularySummaryResponse.builder()
+                            .id(null)
+                            .word(wc.getCharacter())
+                            .hiragana(reading)
+                            .hanViet(wc.getHanViet())
+                            .meaningVi(wc.getMeaningVi())
+                            .jlptLevel(wc.getJlptLevel())
+                            .partOfSpeech("Chữ Hán")
+                            .build());
+                }
+            }
+        }
+
+        // 4. Fallback tìm gần đúng (prefix / substring)
+        List<Vocabulary> fuzzy = vocabularyRepository
+                .searchWithFilter(clean, null, PageRequest.of(0, QUICK_LOOKUP_LIMIT))
+                .getContent();
+        if (!fuzzy.isEmpty()) {
+            return dictionaryMapper.toVocabSummaryList(fuzzy);
+        }
+        if (!contentBaseForms.isEmpty()) {
+            List<Vocabulary> lemmaFuzzy = vocabularyRepository
+                    .searchWithFilter(contentBaseForms.get(0), null, PageRequest.of(0, QUICK_LOOKUP_LIMIT))
+                    .getContent();
+            if (!lemmaFuzzy.isEmpty()) {
+                return dictionaryMapper.toVocabSummaryList(lemmaFuzzy);
+            }
+        }
+
+        // 5. Bản dịch tự động (Google Translate miễn phí, không tốn token Gemini) khi từ chưa có trong từ điển
+        String autoTranslated = translationService.translateAutoJaToVi(clean);
+        if (autoTranslated != null && !autoTranslated.isBlank()) {
+            String reading = null;
+            try {
+                reading = japaneseReadingService.toHiragana(clean);
+            } catch (Exception ignored) {
+                // ignore reading fallback error
+            }
+            return List.of(VocabularySummaryResponse.builder()
+                    .id(null)
+                    .word(clean)
+                    .hiragana(reading)
+                    .meaningVi(autoTranslated)
+                    .partOfSpeech("AUTO_TRANSLATE")
+                    .build());
+        }
+
+        return Collections.emptyList();
     }
 
     /**
