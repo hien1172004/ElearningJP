@@ -91,3 +91,6 @@ docs/PROGRESS.md
 
 # Video demo (recorder, project HyperFrames, footage, render) — chỉ dùng local
 docs/demo-video/
+
+# Artifact của Playwright MCP khi test trình duyệt — chỉ dùng local
+.playwright-mcp/
