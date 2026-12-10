@@ -8,7 +8,7 @@ import { useCourseStudents, useStudentCourseDetail } from '@/hooks'
 import { formatDate, formatRelativeTime } from '@/utils/format'
 import type { LessonProgressStatus, StudentProgress, StudentSort } from '@/types'
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = 10
 
 const SORT_OPTIONS: { value: StudentSort; label: string }[] = [
   { value: 'LAST_ACTIVE', label: 'Học gần đây nhất' },

@@ -13,7 +13,7 @@ import type {
 
 const EMPTY_PAGE: PageResponse<AdminScenario> = {
   page: 1,
-  size: 20,
+  size: 10,
   totalElements: 0,
   totalPages: 0,
   items: [],

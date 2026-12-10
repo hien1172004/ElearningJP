@@ -14,7 +14,7 @@ export const CourseCatalogPage: React.FC = () => {
   const [selectedLevel, setSelectedLevel] = useState<JlptLevel | undefined>(undefined)
   const [debouncedKeyword, setDebouncedKeyword] = useState('')
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(12)
+  const [pageSize, setPageSize] = useState(10)
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -126,7 +126,7 @@ export const CourseCatalogPage: React.FC = () => {
                     setPage(1)
                   }}
                   showSizeChanger={true}
-                  pageSizeOptions={['8', '12', '24', '48']}
+                  pageSizeOptions={['10', '20', '50']}
                   locale={{ items_per_page: '/ trang' }}
                 />
               </div>

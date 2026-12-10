@@ -11,7 +11,7 @@ import { NotificationItem } from '@/components/notification/NotificationItem'
 import { confirmDialog } from '@/components/common/ConfirmModal'
 import type { NotificationType } from '@/types'
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = 10
 
 /** Nhóm loại cho bộ lọc — mỗi nhóm gửi danh sách loại lên BE (`types`). */
 const GROUPS: { value: string; label: string; types: NotificationType[] }[] = [

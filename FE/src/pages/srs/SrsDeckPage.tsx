@@ -19,7 +19,7 @@ import { useSrsStats } from '@/hooks/useSrsStats'
 import { useArchiveSrsItem, useRestoreSrsItem } from '@/hooks/useSrsItemActions'
 import type { SrsDueItem, SrsStats, SrsStatus } from '@/types'
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = 10
 
 const STATUS_FILTERS: Array<{
   value: SrsStatus | undefined

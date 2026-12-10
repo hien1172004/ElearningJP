@@ -58,7 +58,7 @@ export const NotebookDetailPage: React.FC = () => {
   // State tìm kiếm & phân trang từ vựng
   const [keyword, setKeyword] = useState('')
   const [page, setPage] = useState(0)
-  const [pageSize, setPageSize] = useState(20)
+  const [pageSize, setPageSize] = useState(10)
   const [selectedWordIds, setSelectedWordIds] = useState<number[]>([])
   // Lọc theo loại thẻ: ALL = cả 3 loại
   const [typeFilter, setTypeFilter] = useState<NotebookItemType | 'ALL'>('ALL')
