@@ -12,6 +12,7 @@ import {
   Languages,
   PenTool,
   Camera,
+  ScanText,
   Brush,
   BookText,
   PencilLine,
@@ -38,6 +39,7 @@ import {
   KanaMatrixTab,
   KanjiHandwritingModal,
   KanjiAirWritingModal,
+  DictionaryImageOcrModal,
   KanjiPracticeModal,
 } from '@/components/dictionary'
 
@@ -124,6 +126,7 @@ export const DictionaryPage: React.FC = () => {
   const [isHandwritingOpen, setIsHandwritingOpen] = useState<boolean>(false)
   const [isPracticeOpen, setIsPracticeOpen] = useState<boolean>(false)
   const [isAirWritingOpen, setIsAirWritingOpen] = useState<boolean>(false)
+  const [isImageOcrOpen, setIsImageOcrOpen] = useState<boolean>(false)
 
   // Autocomplete Suggestions Dropdown
   const [suggestions, setSuggestions] = useState<DictionaryUnifiedSearch | null>(null)
@@ -615,6 +618,15 @@ export const DictionaryPage: React.FC = () => {
                     aria-label="Viết chữ Hán trên không qua Camera & AI"
                   >
                     <Camera className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsImageOcrOpen(true)}
+                    className="w-8 h-8 shrink-0 rounded-md border border-suna bg-surface text-nibi hover:text-ai hover:border-ai/50 hover:bg-kamenozoki/60 transition flex items-center justify-center cursor-pointer"
+                    title="Tìm kiếm bằng hình ảnh (OCR)"
+                    aria-label="Tìm kiếm bằng hình ảnh (OCR)"
+                  >
+                    <ScanText className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
@@ -1417,6 +1429,15 @@ export const DictionaryPage: React.FC = () => {
         onClose={() => setIsHandwritingOpen(false)}
         onSelectCharacter={(char) => {
           submitSearch(char, 'kanji')
+        }}
+      />
+
+      <DictionaryImageOcrModal
+        isOpen={isImageOcrOpen}
+        onClose={() => setIsImageOcrOpen(false)}
+        onSelectKeyword={(text) => {
+          const isSingleKanji = text.length === 1 && /[\u4E00-\u9FFF\u3400-\u4DBF]/.test(text)
+          submitSearch(text, isSingleKanji ? 'kanji' : 'vocab')
         }}
       />
 

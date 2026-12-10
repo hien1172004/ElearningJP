@@ -34,6 +34,19 @@ export interface PredictionResponse {
   message?: string
 }
 
+export interface OcrLineItem {
+  text: string
+  confidence: number
+}
+
+export interface ImageOcrResponse {
+  success: boolean
+  full_text: string
+  lines: OcrLineItem[]
+  candidates: string[]
+  message?: string
+}
+
 export interface StrokePoint {
   x: number
   y: number
@@ -178,6 +191,26 @@ export const aiService = {
     const response = await axios.get(
       `${AI_API_URL}/api/v1/kanji-list?${params.toString()}`,
       { timeout: 4000 }
+    )
+    return response.data
+  },
+
+  /**
+   * Nhận diện chữ tiếng Nhật từ ảnh chụp / ảnh tải lên (RapidOCR offline)
+   */
+  async ocrImage(file: File | Blob, signal?: AbortSignal): Promise<ImageOcrResponse> {
+    const formData = new FormData()
+    const filename = file instanceof File && file.name ? file.name : 'ocr-image.png'
+    formData.append('file', file, filename)
+
+    const response = await axios.post<ImageOcrResponse>(
+      `${AI_API_URL}/api/v1/ocr/image`,
+      formData,
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 20000,
+        signal,
+      }
     )
     return response.data
   },

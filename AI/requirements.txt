@@ -16,3 +16,4 @@ json-repair==0.64.1
 pykakasi==2.3.0
 faster-whisper==1.2.1
 edge-tts==7.3.1
+rapidocr==3.10.1
