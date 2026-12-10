@@ -172,3 +172,6 @@ volumes:
 networks:
   elearning-network:
     driver: bridge
+    driver_opts:
+      # Khớp MTU 1450 của mạng cloud VPS (OpenStack/KVM) để không rơi gói HTTPS ra ngoài (Google, Gemini, PayOS)
+      com.docker.network.driver.mtu: "${DOCKER_NETWORK_MTU:-1450}"

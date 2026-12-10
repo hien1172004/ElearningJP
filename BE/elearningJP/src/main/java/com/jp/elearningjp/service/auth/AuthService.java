@@ -147,7 +147,13 @@ public class AuthService {
         rateLimitService.check("google:ip:" + clientIp, GOOGLE_MAX_PER_IP_PER_MINUTE, Duration.ofMinutes(1));
         Map<String, Object> tokenInfo;
         try {
-            RestClient restClient = RestClient.create();
+            org.springframework.http.client.SimpleClientHttpRequestFactory requestFactory =
+                    new org.springframework.http.client.SimpleClientHttpRequestFactory();
+            requestFactory.setConnectTimeout(Duration.ofSeconds(10));
+            requestFactory.setReadTimeout(Duration.ofSeconds(15));
+            RestClient restClient = RestClient.builder()
+                    .requestFactory(requestFactory)
+                    .build();
             tokenInfo = restClient.get()
                     .uri("https://oauth2.googleapis.com/tokeninfo?id_token=" + request.getIdToken())
                     .retrieve()

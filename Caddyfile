@@ -6,9 +6,11 @@
         max_size 60MB
     }
 
-    # Backend REST API
+    # Backend REST API + SSE streaming (Luyện hội thoại)
     handle /api/* {
-        reverse_proxy backend:8080
+        reverse_proxy backend:8080 {
+            flush_interval -1
+        }
     }
 
     # Backend WebSocket STOMP (chỉ khớp /ws và /ws/* để không trùng route SPA)
