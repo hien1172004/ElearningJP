@@ -11,7 +11,7 @@ import { isAdmin } from '@/utils/roles'
 import { formatDate } from '@/utils'
 import type { AdminScenario, JlptLevel } from '@/types'
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = 10
 const LEVELS: JlptLevel[] = ['N5', 'N4', 'N3', 'N2', 'N1']
 
 export const AdminScenariosPage: React.FC = () => {

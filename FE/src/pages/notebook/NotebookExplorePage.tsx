@@ -50,7 +50,7 @@ export const NotebookExplorePage: React.FC = () => {
   const [keyword, setKeyword] = useState('')
   const [sort, setSort] = useState<SortOption>('all')
   const [page, setPage] = useState(0)
-  const pageSize = 12
+  const pageSize = 10
 
   // Modal xem chi tiết & clone
   const [previewModalOpen, setPreviewModalOpen] = useState(false)

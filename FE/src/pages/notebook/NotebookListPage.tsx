@@ -77,7 +77,7 @@ export const NotebookListPage: React.FC = () => {
 
   // Phân trang
   const [currentPage, setCurrentPage] = useState<number>(1)
-  const [pageSize, setPageSize] = useState<number>(6)
+  const [pageSize, setPageSize] = useState<number>(10)
 
   // Modals state
   const [createNotebookOpen, setCreateNotebookOpen] = useState(false)
@@ -625,7 +625,7 @@ export const NotebookListPage: React.FC = () => {
                       setCurrentPage(1)
                     }}
                     showSizeChanger={true}
-                    pageSizeOptions={['6', '9', '18', '36']}
+                    pageSizeOptions={['10', '20', '50']}
                     locale={{ items_per_page: '/ trang' }}
                   />
                 </div>
@@ -705,7 +705,7 @@ export const NotebookListPage: React.FC = () => {
                       setCurrentPage(1)
                     }}
                     showSizeChanger={true}
-                    pageSizeOptions={['6', '9', '18', '36']}
+                    pageSizeOptions={['10', '20', '50']}
                     locale={{ items_per_page: '/ trang' }}
                   />
                 </div>

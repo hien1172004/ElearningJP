@@ -10,7 +10,7 @@ import { formatDate } from '@/utils'
 import { normalizeRole } from '@/utils/roles'
 import type { AdminUser, AssignableRole, UserStatus } from '@/types'
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = 10
 
 const ROLE_META: Record<AssignableRole, { label: string; color: string }> = {
   ADMIN: { label: 'Quản trị viên', color: 'red' },

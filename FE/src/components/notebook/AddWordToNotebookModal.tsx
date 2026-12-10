@@ -96,9 +96,9 @@ export const AddWordToNotebookModal: React.FC<AddWordToNotebookModalProps> = ({
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
   const [creatingNotebook, setCreatingNotebook] = useState(false)
 
-  // Phân trang chuẩn Mazii (mặc định 20/trang)
+  // Phân trang chuẩn Mazii (mặc định 10/trang)
   const [currentPage, setCurrentPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const [pageSize, setPageSize] = useState(10)
 
   // Tải dữ liệu thư mục & sổ tay
   const loadData = useCallback(async () => {
@@ -635,7 +635,7 @@ export const AddWordToNotebookModal: React.FC<AddWordToNotebookModalProps> = ({
                   value={pageSize}
                   onChange={(val) => setPageSize(val)}
                   options={[
-                    { value: 12, label: '12/trang' },
+                    { value: 10, label: '10/trang' },
                     { value: 20, label: '20/trang' },
                     { value: 50, label: '50/trang' },
                   ]}
