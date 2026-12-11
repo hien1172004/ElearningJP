@@ -53,6 +53,8 @@ export const AutosaveBar: React.FC<{ autosave: FormAutosave }> = ({ autosave }) 
 
 /**
  * Bọc nội dung form: gõ / đổi bất kỳ ô nào bên trong → đánh dấu đã sửa để tự lưu.
+ * Phải bắt ở pha bubble (không dùng onInputCapture): cập nhật state ở pha capture khiến React ghi giá trị cũ đè
+ * lên ô trước khi onChange của ô kịp chạy → gõ không ra chữ.
  * Vùng có {@code data-autosave-ignore} (vd ô tìm từ điển) không tính là sửa nội dung.
  */
 export const AutosaveScope: React.FC<{ autosave: FormAutosave; children: React.ReactNode }> = ({ autosave, children }) => {
@@ -61,7 +63,7 @@ export const AutosaveScope: React.FC<{ autosave: FormAutosave; children: React.R
     autosave.markDirty()
   }
   return (
-    <div onInputCapture={onEdit} onChangeCapture={onEdit}>
+    <div onInput={onEdit} onChange={onEdit}>
       {children}
     </div>
   )
