@@ -1107,12 +1107,14 @@ async def parse_answer_key_endpoint(
     else:
         target = flat_map
 
+    clean_target = {k: v for k, v in target.items() if isinstance(v, int)} if isinstance(target, dict) else {}
+
     return {
         "success": True,
         "sections": sec_map,
         "flat_answers": flat_map,
-        "matched_answers": target,
-        "total_answers": len(target) or len(flat_map),
+        "matched_answers": clean_target,
+        "total_answers": len(clean_target) or len(flat_map),
     }
 
 

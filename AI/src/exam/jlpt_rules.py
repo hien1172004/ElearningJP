@@ -424,56 +424,90 @@ def infer_mondai_from_spec(
     if re.match(r'^[【\[\(（]?\s*\d+\s*[】\]\)）]?$', q_text):
         return "TEXT_GRAMMAR"
 
-    # C. Phân tích ngữ cảnh Từ vựng (VOCABULARY)
-    if section_type == "VOCABULARY":
-        # C1. Điền từ vào chỗ trống: Chắc chắn 100% là Mondai 3 (CONTEXTUAL_USE)!
-        # Trong JLPT, Mondai 1 (漢字読み) và Mondai 2 (表記) TUYỆT ĐỐI không có chỗ trống （　）.
-        if "（" in q_text or "(" in q_text or "＿＿" in q_text or "___" in q_text:
-            return "CONTEXTUAL_USE"
+    # C. Phân tích ngữ cảnh Từ vựng (VOCABULARY & phần từ vựng trong KNOWLEDGE_READING) — tổng quát cho N5..N1
+    if section_type in ("VOCABULARY", "KNOWLEDGE_READING"):
+        def _strip_ruby_html(s: str) -> str:
+            no_rt = re.sub(r'<rt>.*?</rt>', '', s, flags=re.IGNORECASE | re.DOTALL)
+            return re.sub(r'<[^>]+>', '', no_rt).strip()
 
-        # C2. Dạng cách dùng từ (PROPER_USAGE - Mondai 5 ở N4..N1)
-        is_isolated_word = bool(re.match(r'^[【\[「]([^\s】」]+)[】\]」]$', q_text)) or (
+        opt_texts = [_strip_ruby_html(opt.get("option_text", "")) for opt in opts if opt.get("option_text")]
+        opt_texts = [t for t in opt_texts if t]
+
+        # C1. Điền từ vào chỗ trống: CONTEXTUAL_USE (giữ WORD_FORMATION ở N3/N2 và SENTENTIAL_GRAMMAR ở KNOWLEDGE_READING)
+        # Trong JLPT, KANJI_READING và ORTHOGRAPHY TUYỆT ĐỐI không có chỗ trống （　）.
+        if "（" in q_text or "(" in q_text or "＿＿" in q_text or "___" in q_text:
+            if current_mondai_code in ("WORD_FORMATION", "SENTENTIAL_GRAMMAR") and current_mondai_code in valid_codes:
+                return current_mondai_code
+            if section_type == "VOCABULARY" or current_mondai_code in ("CONTEXTUAL_USE", "KANJI_READING", "ORTHOGRAPHY"):
+                return "CONTEXTUAL_USE"
+
+        # Phân loại hình thái 4 phương án: câu đầy đủ vs từ/cụm ngắn (đã bỏ thẻ <ruby>/<rt> trước khi đo độ dài)
+        # Trong JLPT (N5..N1), KANJI_READING và ORTHOGRAPHY chỉ có 4 phương án là từ ngắn (không phải câu kết thúc bằng 。).
+        sentence_opt_count = sum(
+            1 for t in opt_texts
+            if ("。" in t or "？" in t or "！" in t or len(re.sub(r'\s+', '', t)) >= 12)
+        )
+        are_sentence_options = bool(opt_texts) and sentence_opt_count >= max(2, (len(opt_texts) + 1) // 2)
+        all_short_word_opts = bool(opt_texts) and not are_sentence_options and all(
+            len(re.sub(r'\s+', '', t)) <= 10 and "。" not in t for t in opt_texts
+        )
+
+        # C2. Dạng cách dùng từ (PROPER_USAGE - N4..N1): đề bài là 1 từ đơn lẻ, 4 phương án là 4 câu
+        is_isolated_word = bool(re.match(r'^[【\[「]([^\s】\]」]+)[】\]」]$', q_text)) or (
             len(q_text) <= 8 and not any(p in q_text for p in ["は", "が", "を", "に", "で", "。", "、"])
         )
-        has_sentence_options = opts and any(len(opt.get("option_text", "")) >= 8 for opt in opts)
-        if is_isolated_word and has_sentence_options and "PROPER_USAGE" in valid_codes:
+        if is_isolated_word and are_sentence_options and "PROPER_USAGE" in valid_codes:
             return "PROPER_USAGE"
 
-        # C3. Phân biệt rõ ràng Mondai 1 (KANJI_READING) và Mondai 2 (ORTHOGRAPHY)
-        opt_texts = [opt.get("option_text", "").strip() for opt in opts if opt.get("option_text")]
-        has_katakana_opt = any(re.search(r'[\u30a0-\u30ff]', t) for t in opt_texts)
-        has_kanji_opt = any(re.search(r'[\u4e00-\u9faf]', t) for t in opt_texts)
-        all_kana_opts = bool(opt_texts and all(re.match(r'^[\u3040-\u309f\u30a0-\u30ff\s・~～ー-]+$', t) for t in opt_texts))
-
-        # Tìm từ mục tiêu được gạch chân / đóng ngoặc trên đề
-        target_match = re.search(r'【(.*?)】|<u>(.*?)</u>|「(.*?)」', q_text)
-        target_word = (target_match.group(1) or target_match.group(2) or target_match.group(3)).strip() if target_match else ""
-
-        # Trường hợp 1: Các lựa chọn là Katakana (e.g. 1. シャワー 2. シャワー...)
-        # Trong JLPT N5, dạng bài chọn chữ Katakana tương ứng với từ Hiragana trên đề 100% là ORTHOGRAPHY!
-        if has_katakana_opt and "ORTHOGRAPHY" in valid_codes:
-            return "ORTHOGRAPHY"
-
-        if target_word:
-            target_has_kanji = bool(re.search(r'[\u4e00-\u9faf]', target_word))
-            target_all_kana = bool(re.match(r'^[\u3040-\u309f\u30a0-\u30ff\s・~～ー-]+$', target_word))
-
-            # Nếu từ trong đề là Kanji (e.g. 【夕方】) và các phương án là Hiragana -> KANJI_READING
-            if target_has_kanji and all_kana_opts and "KANJI_READING" in valid_codes:
-                return "KANJI_READING"
-
-            # Nếu từ trong đề là Hiragana (e.g. 【しゃわー】, 【のみました】) và các phương án có Kanji/Katakana -> ORTHOGRAPHY
-            if target_all_kana and (has_kanji_opt or has_katakana_opt) and "ORTHOGRAPHY" in valid_codes:
-                return "ORTHOGRAPHY"
-
-        # Trường hợp 2: Options có chữ Hán (như 飲みました, 車, 1000円) và câu đề bài chứa Hiragana
-        if has_kanji_opt and "ORTHOGRAPHY" in valid_codes:
-            if current_mondai_code == "ORTHOGRAPHY":
-                return "ORTHOGRAPHY"
-
-        # C4. Dạng từ đồng nghĩa (SYNONYMS - Mondai 4)
-        if "同じ" in q_text or "おなじ" in q_text or "最も近い" in q_text:
+        # C3. Dạng câu đồng nghĩa (SYNONYMS): đề bài là câu văn (không phải từ đơn lẻ, không chỗ trống)
+        # và 4 phương án là 4 câu hoàn chỉnh -> chắc chắn SYNONYMS dù trong câu có từ mượn Katakana (ビル, テスト...).
+        if (
+            section_type == "VOCABULARY"
+            and not is_isolated_word
+            and are_sentence_options
+            and "SYNONYMS" in valid_codes
+        ):
             return "SYNONYMS"
+
+        # C4. Phân biệt KANJI_READING và ORTHOGRAPHY (chỉ áp dụng khi 4 phương án đều là từ ngắn
+        # và không ghi đè SYNONYMS hợp lệ ở N4..N1 khi câu đồng nghĩa dùng 4 từ ngắn).
+        if all_short_word_opts and current_mondai_code != "SYNONYMS":
+            has_kanji_opt = any(re.search(r'[\u4e00-\u9faf]', t) for t in opt_texts)
+            all_kana_opts = all(
+                bool(re.match(r'^[\u3040-\u309f\u30a0-\u30ff\s・~～ー-]+$', t))
+                for t in opt_texts
+            )
+            # Chỉ coi là bài chọn cách viết Katakana (ORTHOGRAPHY) khi TẤT CẢ phương án ngắn đều là Katakana
+            all_katakana_opts = all(
+                bool(re.search(r'[\u30a0-\u30ff]', t)) and not re.search(r'[\u4e00-\u9faf]', t)
+                for t in opt_texts
+            )
+
+            target_match = re.search(r'【(.*?)】|<u>(.*?)</u>|「(.*?)」', q_text)
+            target_word = (
+                _strip_ruby_html(target_match.group(1) or target_match.group(2) or target_match.group(3))
+                if target_match else ""
+            )
+            target_has_kanji = bool(target_word and re.search(r'[\u4e00-\u9faf]', target_word))
+            target_all_kana = bool(
+                target_word and re.match(r'^[\u3040-\u309f\u30a0-\u30ff0-9０-９\s・~～ー-]+$', target_word)
+            )
+
+            # Bài chọn chữ Katakana (ORTHOGRAPHY): 4 phương án toàn Katakana và từ gạch chân KHÔNG chứa chữ Hán
+            if all_katakana_opts and not target_has_kanji and "ORTHOGRAPHY" in valid_codes:
+                return "ORTHOGRAPHY"
+
+            if target_word:
+                # Từ gạch chân là Kanji và 4 phương án ngắn là Kana -> KANJI_READING
+                if target_has_kanji and all_kana_opts and "KANJI_READING" in valid_codes:
+                    return "KANJI_READING"
+
+                # Từ gạch chân là Kana (hoặc số + kana như 1000えん) và 4 phương án ngắn có Kanji/Katakana -> ORTHOGRAPHY
+                if target_all_kana and (has_kanji_opt or all_katakana_opts) and "ORTHOGRAPHY" in valid_codes:
+                    return "ORTHOGRAPHY"
+
+            if has_kanji_opt and current_mondai_code == "ORTHOGRAPHY" and "ORTHOGRAPHY" in valid_codes:
+                return "ORTHOGRAPHY"
 
     # =============================================================
     # 2. PHÂN BIỆT RÕ RÀNG CÁC MONDAI ĐỌC HIỂU (SHORT vs MEDIUM vs INFO)
@@ -515,3 +549,81 @@ def infer_mondai_from_spec(
             pass
 
     return "CONTEXTUAL_USE" if section_type == "VOCABULARY" else "SENTENTIAL_GRAMMAR"
+
+
+def parse_missing_question_numbers(missing_question_ranges: Optional[List[str]]) -> List[int]:
+    """Chuyển danh sách dải câu thiếu (vd: ['12-16', '24']) thành danh sách số nguyên đã sắp xếp."""
+    result: List[int] = []
+    for item in missing_question_ranges or []:
+        s = str(item).strip()
+        if not s:
+            continue
+        m = re.match(r'^(\d+)\s*-\s*(\d+)$', s)
+        if m:
+            start, end = int(m.group(1)), int(m.group(2))
+            if start <= end and (end - start) <= 40:
+                result.extend(range(start, end + 1))
+        elif s.isdigit():
+            result.append(int(s))
+    return sorted(set(result))
+
+
+def find_candidate_pages_for_missing_questions(
+    questions: List[Dict[str, Any]],
+    missing_question_ranges: Optional[List[str]],
+    available_pages: List[int],
+    empty_pages: Optional[List[int]] = None,
+    max_pages: int = 4,
+) -> List[int]:
+    """
+    Xác định các trang PDF cần quét lại khi phát hiện thiếu câu hỏi (áp dụng chung cho N5..N1).
+    Nguyên lý: dựa vào `source_page` của câu ngay trước và câu ngay sau mỗi câu bị thiếu,
+    mọi trang nằm trong khoảng [page_prev, page_next] là ứng viên chứa câu bị sót.
+    """
+    avail_sorted = sorted(set(int(p) for p in available_pages if int(p) >= 2))
+    avail_set = set(avail_sorted)
+    if not avail_sorted:
+        return []
+
+    candidates: List[int] = []
+    seen = set()
+
+    def _add_page(p: int) -> None:
+        if p in avail_set and p not in seen:
+            seen.add(p)
+            candidates.append(p)
+
+    # 1. Các trang thất bại / rỗng từ lần batch trước
+    for p in sorted(set(int(x) for x in (empty_pages or []))):
+        _add_page(p)
+
+    # 2. Suy luận trang nghi vấn từ lỗ hổng số thứ tự câu hỏi (missing_question_ranges)
+    missing_nums = parse_missing_question_numbers(missing_question_ranges)
+    if missing_nums and questions:
+        anchors: List[Tuple[int, int]] = []
+        for q in questions:
+            rn = q.get("raw_question_number") or q.get("question_number")
+            sp = q.get("source_page")
+            if rn is not None and sp is not None:
+                try:
+                    anchors.append((int(rn), int(sp)))
+                except (ValueError, TypeError):
+                    pass
+        anchors.sort(key=lambda x: x[0])
+
+        if anchors:
+            for m_num in missing_nums:
+                prev_pages = [sp for rn, sp in anchors if rn < m_num]
+                next_pages = [sp for rn, sp in anchors if rn > m_num]
+
+                p_start = prev_pages[-1] if prev_pages else avail_sorted[0]
+                p_end = next_pages[0] if next_pages else avail_sorted[-1]
+                if p_start > p_end:
+                    p_start, p_end = p_end, p_start
+
+                # Chỉ quét khoảng trang hợp lý (tối đa 3 trang cho 1 khoảng gap)
+                span_pages = [p for p in avail_sorted if p_start <= p <= p_end]
+                for p in span_pages[:3]:
+                    _add_page(p)
+
+    return sorted(candidates[:max_pages])

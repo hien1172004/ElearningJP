@@ -12,7 +12,10 @@ Pipeline:
         → Trả về danh sách questions với audio_start_time, audio_end_time, transcript
 """
 
+import concurrent.futures
+import difflib
 import hashlib
+import threading
 import io
 import json
 import logging
@@ -27,7 +30,13 @@ from PIL import Image
 
 load_dotenv()
 
-from .jlpt_rules import audit_exam_section, infer_mondai_from_spec, get_expected_mondais
+from .jlpt_rules import (
+    audit_exam_section,
+    find_candidate_pages_for_missing_questions,
+    get_expected_mondais,
+    infer_mondai_from_spec,
+    parse_missing_question_numbers,
+)
 from .public_urls import image_url
 
 logger = logging.getLogger("kanji_ai")
@@ -538,7 +547,11 @@ class GeminiExamParser:
 
         try:
             from google import genai
-            self._client = genai.Client(api_key=self.api_key)
+            from google.genai import types as genai_types
+            self._client = genai.Client(
+                api_key=self.api_key,
+                http_options=genai_types.HttpOptions(timeout=90_000),
+            )
             self._genai = genai
         except ImportError:
             raise ImportError(
@@ -546,9 +559,13 @@ class GeminiExamParser:
             )
 
         self._model_name = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
-        self._fallback_models = ["gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-2.5-pro"]
+        self._fallback_models = ["gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        self._preferred_model: Optional[str] = None
+        self._dead_models: set[str] = set()
+        self._cooldown_models: Dict[str, float] = {}
+        self._rate_lock = threading.Lock()
         self._last_request_time = 0.0
-        self._min_request_interval = 2.0  # Giãn cách tối thiểu giữa các API call (an toàn cho 15 RPM)
+        self._min_request_interval = 0.6  # Giãn cách tối thiểu giữa các API call (an toàn RPM, giảm độ trễ)
         logger.info(f"✅ GeminiExamParser khởi tạo thành công, model: {self._model_name} (fallbacks: {self._fallback_models})")
 
     # ================================================================
@@ -569,10 +586,11 @@ class GeminiExamParser:
                     data = json.load(f)
                     q_count = len(data.get("questions") or [])
                     t_pages = data.get("total_pages", 0)
-                    if t_pages >= 5 and q_count < 15:
+                    failed_pages = data.get("empty_or_failed_pages") or []
+                    if failed_pages or (t_pages >= 5 and q_count < 15):
                         logger.warning(
-                            f"⚠️ [CACHE INVALID] Cache {cache_file.name} chỉ có {q_count} câu hỏi cho {t_pages} trang "
-                            f"(nghi ngờ trích xuất bị ngắt quãng hoặc thiếu). Bỏ qua cache để trích xuất lại!"
+                            f"⚠️ [CACHE INVALID] Cache {cache_file.name} không đầy đủ ({q_count} câu / {t_pages} trang, "
+                            f"failed_pages={failed_pages}). Bỏ qua cache để trích xuất lại!"
                         )
                         return None
                     logger.info(f"⚡ [CACHE HIT] Đã lấy kết quả trích xuất ({q_count} câu hỏi) từ cache ({cache_file.name})!")
@@ -756,17 +774,31 @@ class GeminiExamParser:
         return sorted_questions, merged_passages
 
     def _generate_with_fallback(self, contents: Any, config: Any = None) -> Any:
-        """Thực hiện gọi Gemini API với cơ chế tự động chuyển đổi model và xử lý Rate Limit (429)."""
+        """Thực hiện gọi Gemini API với cơ chế nhớ model đang hoạt động, bỏ qua model 404 và xử lý Rate Limit (429)."""
         import time
-        # Module 3: Adaptive Rate Limiter - pacing giãn cách tối thiểu giữa các request
-        now = time.time()
-        elapsed = now - getattr(self, "_last_request_time", 0.0)
-        min_interval = getattr(self, "_min_request_interval", 2.0)
-        if elapsed < min_interval:
-            time.sleep(min_interval - elapsed)
-        self._last_request_time = time.time()
+        # Module 3: Adaptive Rate Limiter (thread-safe cho batch song song)
+        with self._rate_lock:
+            now = time.time()
+            elapsed = now - getattr(self, "_last_request_time", 0.0)
+            min_interval = getattr(self, "_min_request_interval", 0.6)
+            if elapsed < min_interval:
+                time.sleep(min_interval - elapsed)
+            self._last_request_time = time.time()
 
-        candidate_models = [self._model_name] + [m for m in self._fallback_models if m != self._model_name]
+            preferred = self._preferred_model
+            now_cd = time.time()
+            dead_snapshot = set(self._dead_models) | {
+                m for m, until in self._cooldown_models.items() if until > now_cd
+            }
+
+        ordered = []
+        if preferred and preferred not in dead_snapshot:
+            ordered.append(preferred)
+        for m in [self._model_name, *self._fallback_models]:
+            if m and m not in dead_snapshot and m not in ordered:
+                ordered.append(m)
+        candidate_models = ordered or [self._model_name]
+
         last_error = None
         for model in candidate_models:
             for attempt in range(2):
@@ -777,15 +809,34 @@ class GeminiExamParser:
                         contents=contents,
                         config=config,
                     )
+                    with self._rate_lock:
+                        self._preferred_model = model
                     return response
                 except Exception as e:
                     err_str = str(e)
-                    is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower()
+                    err_lower = err_str.lower()
+                    is_model_not_found = (
+                        ("404" in err_str or "NOT_FOUND" in err_str)
+                        and ("models/" in err_lower or "is not found" in err_lower or "no longer available" in err_lower)
+                    )
+                    is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_lower
                     last_error = e
+
+                    if is_model_not_found:
+                        with self._rate_lock:
+                            self._dead_models.add(model)
+                            if self._preferred_model == model:
+                                self._preferred_model = None
+                        logger.warning(f"⚠️ Model {model} không khả dụng (404), loại khỏi danh sách fallback.")
+                        break
 
                     is_daily_quota = "per day" in err_str.lower() or "limit exceeded" in err_str.lower()
                     if is_daily_quota:
-                        logger.warning(f"⚠️ Model {model} đã dùng hết quota ngày (Daily Quota Exceeded), chuyển ngay sang model tiếp theo...")
+                        with self._rate_lock:
+                            self._cooldown_models[model] = time.time() + 600.0
+                            if self._preferred_model == model:
+                                self._preferred_model = None
+                        logger.warning(f"⚠️ Model {model} đã dùng hết quota ngày (Daily Quota Exceeded), tạm bỏ qua 10 phút và chuyển sang model tiếp theo...")
                         break
 
                     if is_rate_limit:
@@ -1011,19 +1062,49 @@ Trả về JSON duy nhất theo format schema mẫu:
             f"Gom thành {len(batches)} batch (batch_size=3, overlap=1) để gửi Gemini Vision..."
         )
 
-        batch_results = []
+        batch_results: List[Optional[Dict[str, Any]]] = [None] * len(batches)
         empty_or_failed_pages = []
-        for b_idx, batch in enumerate(batches):
-            pages_desc = [p_num for p_num, _ in batch]
+        max_workers = min(2, max(1, len(batches)))
+
+        def _run_batch(b_idx: int, batch_items: List[Any]):
+            pages_desc = [p_num for p_num, _ in batch_items]
             logger.info(f"  🚀 [BATCH {b_idx + 1}/{len(batches)}] Đang gửi trang {pages_desc} tới Gemini Vision...")
-            res = self._call_gemini_vision_batch(batch, jlpt_level)
-            if res:
-                batch_results.append(res)
-                q_count = len(res.get("questions") or [])
-                logger.info(f"  ✅ [BATCH {b_idx + 1}/{len(batches)}] Trang {pages_desc}: trích xuất được {q_count} câu hỏi")
-            else:
-                logger.warning(f"  ⚠️ [BATCH {b_idx + 1}/{len(batches)}] Không nhận được kết quả từ trang {pages_desc}.")
-                empty_or_failed_pages.extend(pages_desc)
+            res = self._call_gemini_vision_batch(batch_items, jlpt_level)
+            return b_idx, pages_desc, res
+
+        if max_workers > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                future_map = {
+                    executor.submit(_run_batch, idx, b): (idx, [p_num for p_num, _ in b])
+                    for idx, b in enumerate(batches)
+                }
+                for fut in concurrent.futures.as_completed(future_map):
+                    b_idx, fallback_pages = future_map[fut]
+                    try:
+                        b_idx, pages_desc, res = fut.result()
+                    except Exception as batch_err:
+                        logger.error(f"  ❌ [BATCH {b_idx + 1}/{len(batches)}] Lỗi ngoại lệ ở trang {fallback_pages}: {batch_err}")
+                        empty_or_failed_pages.extend(fallback_pages)
+                        continue
+                    if res:
+                        batch_results[b_idx] = res
+                        q_count = len(res.get("questions") or [])
+                        logger.info(f"  ✅ [BATCH {b_idx + 1}/{len(batches)}] Trang {pages_desc}: trích xuất được {q_count} câu hỏi")
+                    else:
+                        logger.warning(f"  ⚠️ [BATCH {b_idx + 1}/{len(batches)}] Không nhận được kết quả từ trang {pages_desc}.")
+                        empty_or_failed_pages.extend(pages_desc)
+        else:
+            for b_idx, batch in enumerate(batches):
+                _, pages_desc, res = _run_batch(b_idx, batch)
+                if res:
+                    batch_results[b_idx] = res
+                    q_count = len(res.get("questions") or [])
+                    logger.info(f"  ✅ [BATCH {b_idx + 1}/{len(batches)}] Trang {pages_desc}: trích xuất được {q_count} câu hỏi")
+                else:
+                    logger.warning(f"  ⚠️ [BATCH {b_idx + 1}/{len(batches)}] Không nhận được kết quả từ trang {pages_desc}.")
+                    empty_or_failed_pages.extend(pages_desc)
+
+        batch_results = [r for r in batch_results if r is not None]
 
         # 3. Gộp câu hỏi từ các batch và khử trùng lặp (deduplicate) thông minh theo (mondai_code, raw_question_number)
         all_questions, all_passages = self._merge_batch_questions(batch_results)
@@ -1129,8 +1210,12 @@ Trả về JSON duy nhất theo format schema mẫu:
         # Đếm số lượng câu hỏi dùng chung từng đoạn văn
         passage_usage_count: Dict[str, List[Dict[str, Any]]] = {}
         for q in all_questions:
-            if q.get("passage") and q.get("passage", {}).get("content_jp"):
-                p_text = q["passage"]["content_jp"].strip()
+            p_obj = q.get("passage")
+            if isinstance(p_obj, str):
+                p_obj = {"title": "Bài đọc hiểu", "content_jp": p_obj.strip()} if p_obj.strip() else None
+                q["passage"] = p_obj
+            if isinstance(p_obj, dict) and p_obj.get("content_jp"):
+                p_text = str(p_obj["content_jp"]).strip()
                 passage_usage_count.setdefault(p_text, []).append(q)
 
         for p_text, qs in passage_usage_count.items():
@@ -1155,7 +1240,7 @@ Trả về JSON duy nhất theo format schema mẫu:
             "empty_or_failed_pages": empty_or_failed_pages,
             "rendered_pages_map": rendered_pages_map,
         }
-        if use_cache and all_questions:
+        if use_cache and all_questions and not empty_or_failed_pages:
             self._save_to_cache(pdf_bytes, jlpt_level, final_result)
 
         return final_result
@@ -1228,7 +1313,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                 ],
                 config=genai_types.GenerateContentConfig(
                     temperature=0.1,
-                    max_output_tokens=8192,
+                    max_output_tokens=32768,
                 ),
             )
         except Exception as e:
@@ -1339,7 +1424,91 @@ Trả về JSON duy nhất theo format schema mẫu:
         logger.info(f"🎧 Audio parse xong: {len(questions)} câu hỏi nghe (đã chuẩn hóa timestamp thành giây thuần túy)")
         return {"questions": questions}
 
-        # ================================================================
+    def refine_whisper_listening_questions(
+        self,
+        whisper_questions: List[Dict[str, Any]],
+        jlpt_level: str = "N3",
+    ) -> List[Dict[str, Any]]:
+        """
+        Hiệu đính transcript thô từ Faster-Whisper bằng Gemini Text (chỉ gửi JSON text nhẹ,
+        không upload audio) để sửa lỗi Kanji/từ đồng âm ASR, trích question_text tiếng Nhật
+        và sinh lời giải explanation_vi ngắn gọn. Tổng quát cho mọi cấp độ JLPT N5-N1.
+        Tuyệt đối giữ nguyên audio_start_time, audio_end_time, mondai_code, raw_question_number, options.
+        """
+        if not whisper_questions:
+            return whisper_questions
+
+        from google.genai import types as genai_types
+
+        batch_size = 12
+        refined_count = 0
+
+        for start_idx in range(0, len(whisper_questions), batch_size):
+            batch = whisper_questions[start_idx : start_idx + batch_size]
+            payload = [
+                {
+                    "id": start_idx + offset,
+                    "mondai_code": q.get("mondai_code", ""),
+                    "raw_transcript": (q.get("transcript_jp") or "").strip(),
+                }
+                for offset, q in enumerate(batch)
+            ]
+
+            prompt = (
+                f"Bạn là biên tập viên đề thi nghe JLPT {jlpt_level}. Dưới đây là danh sách kịch bản nghe "
+                f"được nhận diện tự động bằng Whisper ASR nên có thể chứa lỗi chính tả tiếng Nhật, Kanji sai ngữ cảnh "
+                f"hoặc từ đồng âm bị nghe nhầm.\n"
+                f"Nhiệm vụ cho TỪNG phần tử theo đúng `id`:\n"
+                f"1. `transcript_jp`: Sửa chính tả tiếng Nhật, Kanji/Kana và số đếm bị ASR nghe nhầm dựa theo ngữ cảnh "
+                f"câu chuyện; xuống dòng rõ ràng giữa phần dẫn, các lượt lời và câu hỏi kết. KHÔNG bịa thêm tình tiết mới.\n"
+                f"2. `question_text`: Trích câu hỏi chính bằng tiếng Nhật (ví dụ: câu MC hỏi ở đầu/cuối bài, "
+                f"hoặc câu mở đầu của người nói A đối với QUICK_RESPONSE).\n"
+                f"3. `explanation_vi`: Giải thích ngắn gọn 1-2 câu bằng tiếng Việt về tình huống và từ khóa chính của câu nghe.\n"
+                f"Trả về DUY NHẤT JSON hợp lệ theo dạng:\n"
+                f'{{"items": [{{"id": 0, "question_text": "...", "transcript_jp": "...", "explanation_vi": "..."}}]}}\n\n'
+                f"Dữ liệu đầu vào:\n{json.dumps(payload, ensure_ascii=False)}"
+            )
+
+            try:
+                response = self._generate_with_fallback(
+                    contents=[genai_types.Content(parts=[genai_types.Part.from_text(text=prompt)])],
+                    config=genai_types.GenerateContentConfig(
+                        temperature=0.1,
+                        max_output_tokens=8192,
+                    ),
+                )
+                parsed = self._parse_gemini_json_response(response.text)
+                items = parsed.get("items", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+                by_id = {}
+                for it in items:
+                    if isinstance(it, dict) and "id" in it:
+                        try:
+                            by_id[int(it["id"])] = it
+                        except (ValueError, TypeError):
+                            pass
+
+                for offset, q in enumerate(batch):
+                    qid = start_idx + offset
+                    it = by_id.get(qid)
+                    if not it:
+                        continue
+                    new_tr = (it.get("transcript_jp") or "").strip()
+                    new_qt = (it.get("question_text") or "").strip()
+                    new_ex = (it.get("explanation_vi") or "").strip()
+                    if new_tr:
+                        q["transcript_jp"] = new_tr
+                    if new_qt:
+                        q["question_text"] = new_qt
+                    if new_ex:
+                        q["explanation_vi"] = new_ex
+                    refined_count += 1
+            except Exception as e:
+                logger.warning(f"⚠️ [WHISPER-REFINE] Batch {start_idx + 1}-{start_idx + len(batch)} gặp lỗi, giữ transcript gốc: {e}")
+
+        logger.info(f"✨ [WHISPER-REFINE] Đã hiệu đính transcript & lời giải bằng Gemini Text cho {refined_count}/{len(whisper_questions)} câu hỏi nghe")
+        return whisper_questions
+
+    # ================================================================
     # PUBLIC API: PARSE ANSWER SHEET (正答表)
     # ================================================================
     @classmethod
@@ -1427,9 +1596,14 @@ Trả về JSON duy nhất theo format schema mẫu:
                             return [int(d) for d in digits] if digits else [0]
                         filtered_q.sort(key=_sort_key)
 
-                        for rq, ans in filtered_q:
+                        m_bucket = norm_listening.setdefault(f"mondai_{m_idx}", {})
+                        for idx_in_m, (rq, ans) in enumerate(filtered_q, start=1):
                             try:
-                                norm_listening[str(curr_q)] = int(ans)
+                                ans_int = int(ans)
+                                norm_listening[str(curr_q)] = ans_int
+                                digits = re.findall(r'\d+', str(rq))
+                                rq_key = str(int(digits[-1])) if digits else str(idx_in_m)
+                                m_bucket[rq_key] = ans_int
                                 curr_q += 1
                             except (ValueError, TypeError):
                                 pass
@@ -1469,7 +1643,9 @@ Trả về JSON duy nhất theo format schema mẫu:
 
         combined_flat: Dict[str, int] = {}
         for s_map in normalized_sections.values():
-            combined_flat.update(s_map)
+            for fk, fv in s_map.items():
+                if isinstance(fv, int):
+                    combined_flat[fk] = fv
 
         return {
             "sections": normalized_sections,
@@ -1642,8 +1818,8 @@ Trả về JSON duy nhất theo format schema mẫu:
                         cloze_by_blank[blank_num] = q
                     else:
                         existing = cloze_by_blank[blank_num]
-                        ex_opts_filled = sum(1 for o in existing.get("options", []) if o.get("option_text"))
-                        new_opts_filled = sum(1 for o in q.get("options", []) if o.get("option_text"))
+                        ex_opts_filled = sum(1 for o in existing.get("options", []) if (o.get("option_text") or "").strip())
+                        new_opts_filled = sum(1 for o in q.get("options", []) if (o.get("option_text") or "").strip())
                         if new_opts_filled > ex_opts_filled:
                             existing["options"] = q.get("options", existing.get("options", []))
 
@@ -1688,10 +1864,33 @@ Trả về JSON duy nhất theo format schema mẫu:
                         deduped_by_raw_num[dedup_key] = q
                     else:
                         existing = deduped_by_raw_num[dedup_key]
-                        ex_opts_cnt = sum(1 for o in existing.get("options", []) if o.get("option_text"))
-                        new_opts_cnt = sum(1 for o in q.get("options", []) if o.get("option_text"))
-                        if new_opts_cnt > ex_opts_cnt or len(q.get("question_text", "")) > len(existing.get("question_text", "")):
-                            deduped_by_raw_num[dedup_key] = q
+                        ex_opts_cnt = sum(1 for o in existing.get("options", []) if (o.get("option_text") or "").strip())
+                        new_opts_cnt = sum(1 for o in q.get("options", []) if (o.get("option_text") or "").strip())
+                        # Không bao giờ thay thế bản ghi có đủ đáp án hơn bằng bản ghi thiếu đáp án;
+                        # đồng thời bảo tồn passage / image_url / has_visual khi gộp.
+                        should_replace = (
+                            new_opts_cnt > ex_opts_cnt
+                            or (
+                                new_opts_cnt == ex_opts_cnt
+                                and len(q.get("question_text", "")) > len(existing.get("question_text", ""))
+                            )
+                        )
+                        if should_replace:
+                            winner = dict(q)
+                            if not winner.get("passage") and existing.get("passage"):
+                                winner["passage"] = existing["passage"]
+                            if not winner.get("image_url") and existing.get("image_url"):
+                                winner["image_url"] = existing["image_url"]
+                            if not winner.get("has_visual") and existing.get("has_visual"):
+                                winner["has_visual"] = existing["has_visual"]
+                            deduped_by_raw_num[dedup_key] = winner
+                        else:
+                            if not existing.get("passage") and q.get("passage"):
+                                existing["passage"] = q["passage"]
+                            if not existing.get("image_url") and q.get("image_url"):
+                                existing["image_url"] = q["image_url"]
+                            if not existing.get("has_visual") and q.get("has_visual"):
+                                existing["has_visual"] = q["has_visual"]
                 except (ValueError, TypeError):
                     unnum_questions.append(q)
             else:
@@ -1811,7 +2010,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                 pass
 
         if section_type == "LISTENING":
-            # Với phần nghe: Khớp theo cặp (Mondai, question_number)
+            # Với phần nghe: Khớp ưu tiên theo (Mondai, raw_question_number) để tránh lệch dây chuyền khi có câu thiếu/thừa
             mondai_order_map = {}
             m_counter = 0
             for q in questions:
@@ -1822,20 +2021,31 @@ Trả về JSON duy nhất theo format schema mẫu:
 
             listen_data = sec_map.get("LISTENING", {}) or target_map
             matched_count = 0
+            rel_counters: Dict[str, int] = {}
             for q in questions:
                 mc = q.get("mondai_code", "")
                 m_num = mondai_order_map.get(mc, 1)
+                rel_counters[mc] = rel_counters.get(mc, 0) + 1
+                raw_qn = q.get("raw_question_number")
+                raw_qn_str = str(int(raw_qn)) if raw_qn is not None and str(raw_qn).isdigit() else str(rel_counters[mc])
                 qn_str = str(q.get("question_number") or 1)
                 correct_opt = None
 
                 m_group = listen_data.get(f"mondai_{m_num}") or listen_data.get(f"m{m_num}")
-                if isinstance(m_group, dict) and qn_str in m_group:
-                    correct_opt = m_group[qn_str]
+                if isinstance(m_group, dict):
+                    if raw_qn_str in m_group:
+                        correct_opt = m_group[raw_qn_str]
+                    elif qn_str in m_group:
+                        correct_opt = m_group[qn_str]
+                elif f"m{m_num}_{raw_qn_str}" in flat_map:
+                    correct_opt = flat_map[f"m{m_num}_{raw_qn_str}"]
+                elif f"mondai_{m_num}_{raw_qn_str}" in flat_map:
+                    correct_opt = flat_map[f"mondai_{m_num}_{raw_qn_str}"]
                 elif f"m{m_num}_{qn_str}" in flat_map:
                     correct_opt = flat_map[f"m{m_num}_{qn_str}"]
                 elif f"mondai_{m_num}_{qn_str}" in flat_map:
                     correct_opt = flat_map[f"mondai_{m_num}_{qn_str}"]
-                elif qn_str in target_map:
+                elif qn_str in target_map and not isinstance(target_map[qn_str], dict):
                     correct_opt = target_map[qn_str]
 
                 if correct_opt is not None:
@@ -2013,42 +2223,139 @@ Trả về JSON duy nhất theo format schema mẫu:
             parsed_pages=full_result.get("parsed_pages", 0),
         )
 
-        # TỰ ĐỘNG CỨU TRỢ NẾU THIẾU MONDAI (Ví dụ: mất Mondai 2 ORTHOGRAPHY do lỗi trang hoặc 429)
+        # TỰ ĐỘNG CỨU TRỢ NẾU THIẾU MONDAI, THIẾU CÂU HỎI HOẶC CÂU BỊ THIẾU PHƯƠNG ÁN (áp dụng chung cho N5..N1)
         empty_pages = full_result.get("empty_or_failed_pages", [])
         rendered_map = full_result.get("rendered_pages_map", {})
-        if audit_result.get("missing_mondais") and empty_pages and rendered_map:
-            candidate_pages = [p for p in empty_pages if p >= 2]
+        missing_mondais = audit_result.get("missing_mondais") or []
+        missing_ranges = audit_result.get("missing_question_ranges") or []
+
+        # Phát hiện các câu hỏi bị thiếu phương án lựa chọn (chỉ cho phần đọc/từ vựng/ngữ pháp — KHÔNG chạy cho LISTENING
+        # vì các Mondai nghe không in chữ như QUICK_RESPONSE/GENERAL_OUTLINE mặc định không có option_text)
+        incomplete_option_nums: List[int] = []
+        incomplete_option_pages: List[int] = []
+        if section_type != "LISTENING":
+            for eq in filtered:
+                if eq.get("has_visual_options"):
+                    continue
+                filled_opts = sum(1 for o in (eq.get("options") or []) if (o.get("option_text") or "").strip())
+                if filled_opts < 3:
+                    ern = eq.get("raw_question_number") or eq.get("question_number")
+                    if ern is not None:
+                        try:
+                            incomplete_option_nums.append(int(ern))
+                        except (ValueError, TypeError):
+                            pass
+                    sp = eq.get("source_page")
+                    if sp is not None:
+                        try:
+                            sp_int = int(sp)
+                            if sp_int >= 2:
+                                incomplete_option_pages.append(sp_int)
+                            if (sp_int + 1) in rendered_map:
+                                incomplete_option_pages.append(sp_int + 1)
+                        except (ValueError, TypeError):
+                            pass
+
+        incomplete_option_num_set = set(incomplete_option_nums)
+        needs_recovery = (
+            bool(missing_mondais)
+            or (section_type != "LISTENING" and (bool(missing_ranges) or bool(incomplete_option_nums)))
+        )
+
+        if needs_recovery and rendered_map:
+            missing_nums = parse_missing_question_numbers(missing_ranges) if section_type != "LISTENING" else []
+            target_nums = sorted(set(missing_nums) | incomplete_option_num_set)
+            candidate_pages = find_candidate_pages_for_missing_questions(
+                filtered,
+                missing_ranges if section_type != "LISTENING" else [],
+                list(rendered_map.keys()),
+                empty_pages=list(empty_pages) + list(dict.fromkeys(incomplete_option_pages)),
+                max_pages=4,
+            )
             if candidate_pages:
                 logger.info(
-                    f"🔄 [AUTO-RECOVERY] Phát hiện thiếu {len(audit_result['missing_mondais'])} Mondai! "
-                    f"Tự động quét lại các trang nghi vấn {candidate_pages}..."
+                    f"🔄 [AUTO-RECOVERY] Phát hiện thiếu {len(missing_mondais)} Mondai, "
+                    f"dải câu sót {missing_ranges}, câu thiếu phương án {sorted(incomplete_option_num_set)}! "
+                    f"Tự động quét lại từng trang nghi vấn {candidate_pages}..."
                 )
+                existing_raw_nums = set()
+                existing_mondai_by_raw_num: Dict[int, str] = {}
+                for eq in filtered:
+                    ern = eq.get("raw_question_number") or eq.get("question_number")
+                    if ern is not None:
+                        try:
+                            ern_i = int(ern)
+                            existing_raw_nums.add(ern_i)
+                            if eq.get("mondai_code"):
+                                existing_mondai_by_raw_num[ern_i] = eq["mondai_code"]
+                        except (ValueError, TypeError):
+                            pass
+                missing_mondai_codes = {m.get("mondai_code") for m in missing_mondais if m.get("mondai_code")}
+
                 recovered_questions = []
                 for p_num in candidate_pages:
                     p_bytes = rendered_map.get(p_num)
                     if p_bytes:
                         rec_res = self._call_gemini_vision_targeted(
-                            p_bytes, jlpt_level, p_num, audit_result["missing_mondais"]
+                            p_bytes,
+                            jlpt_level,
+                            p_num,
+                            missing_mondais,
+                            missing_question_numbers=target_nums,
                         )
                         if rec_res and rec_res.get("questions"):
+                            page_added = 0
                             for rq in rec_res["questions"]:
                                 rq["source_page"] = p_num
-                                if "raw_question_number" not in rq:
+                                if "raw_question_number" not in rq or rq.get("raw_question_number") is None:
                                     rq["raw_question_number"] = rq.get("question_number")
+                                rq["options"] = self._normalize_options(rq.get("options", []))
                                 if section_type == "VOCABULARY":
                                     rq["passage"] = None
                                     rq["image_url"] = None
-                                    raw_n = int(rq.get("raw_question_number") or 1)
-                                    rq["mondai_code"] = infer_mondai_from_spec(
-                                        raw_n,
-                                        rq.get("question_text", ""),
-                                        jlpt_level,
-                                        "VOCABULARY",
-                                        rq.get("options"),
-                                        current_mondai_code=rq.get("mondai_code"),
-                                    )
-                            recovered_questions.extend(rec_res["questions"])
-                            logger.info(f"  🎉 Cứu trợ thành công {len(rec_res['questions'])} câu hỏi từ trang {p_num}!")
+                                elif isinstance(rq.get("passage"), str):
+                                    p_str = rq["passage"].strip()
+                                    rq["passage"] = {"title": "Bài đọc hiểu", "content_jp": p_str} if p_str else None
+                                raw_n = None
+                                try:
+                                    if rq.get("raw_question_number") is not None:
+                                        raw_n = int(rq["raw_question_number"])
+                                except (ValueError, TypeError):
+                                    raw_n = None
+
+                                if section_type != "LISTENING":
+                                    is_missing_opt_target = raw_n is not None and raw_n in incomplete_option_num_set
+                                    if is_missing_opt_target and raw_n in existing_mondai_by_raw_num:
+                                        # Giữ nguyên mondai_code gốc (đặc biệt TEXT_GRAMMAR) để gộp phương án thẳng vào câu gốc, không tạo trùng
+                                        rq["mondai_code"] = existing_mondai_by_raw_num[raw_n]
+                                    else:
+                                        rq["mondai_code"] = infer_mondai_from_spec(
+                                            raw_n,
+                                            rq.get("question_text", ""),
+                                            jlpt_level,
+                                            section_type,
+                                            rq.get("options"),
+                                            current_mondai_code=rq.get("mondai_code"),
+                                        )
+                                    # Chỉ bổ sung câu còn thiếu hoặc câu đang thiếu phương án (tránh ghi đè câu đã đầy đủ)
+                                    if (
+                                        raw_n is not None
+                                        and raw_n in existing_raw_nums
+                                        and not is_missing_opt_target
+                                        and rq.get("mondai_code") not in missing_mondai_codes
+                                    ):
+                                        continue
+                                else:
+                                    if rq.get("mondai_code") not in valid_codes or not rq.get("mondai_code"):
+                                        rq["mondai_code"] = default_fallback
+
+                                self._clean_question_text(rq)
+                                recovered_questions.append(rq)
+                                if raw_n is not None:
+                                    existing_raw_nums.add(raw_n)
+                                page_added += 1
+                            if page_added > 0:
+                                logger.info(f"  🎉 Cứu trợ thành công {page_added} câu hỏi bị thiếu từ trang {p_num}!")
 
                 if recovered_questions:
                     filtered.extend(recovered_questions)
@@ -2075,9 +2382,9 @@ Trả về JSON duy nhất theo format schema mẫu:
         # Chỉ trả về passage cấp section nếu TOÀN BỘ câu hỏi trong section dùng chung DUY NHẤT 1 passage
         passage = None
         passages_in_sec = [
-            q["passage"].get("content_jp", "").strip()
+            str(q["passage"].get("content_jp", "")).strip()
             for q in filtered
-            if q.get("passage") and q["passage"].get("content_jp")
+            if isinstance(q.get("passage"), dict) and q["passage"].get("content_jp")
         ]
         unique_passages = set(passages_in_sec)
         if len(unique_passages) == 1 and len(passages_in_sec) == len(filtered):
@@ -2191,33 +2498,40 @@ Trả về JSON duy nhất theo format schema mẫu:
         jlpt_level: str,
         page_num: int,
         missing_mondais: List[Dict[str, Any]],
+        missing_question_numbers: Optional[List[int]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Gửi trang ảnh lên Gemini Vision với prompt tập trung vào các dạng bài (Mondai) đang bị thiếu sót."""
+        """Gửi trang ảnh lên Gemini Vision với prompt tập trung quét bổ sung các Mondai hoặc số câu hỏi đang bị sót."""
         from google.genai import types as genai_types
 
-        missing_desc = "\n".join([
-            f"- {m['title_jp']} ({m['title_vi']}): Dải câu dự kiến {m['expected_range']} (khoảng {m['typical_count']} câu)"
-            for m in missing_mondais
-        ])
+        missing_parts = []
+        if missing_mondais:
+            missing_parts.append(
+                "Các dạng bài (Mondai) đang bị thiếu:\n" + "\n".join([
+                    f"- {m['title_jp']} ({m['title_vi']}): Dải câu dự kiến {m['expected_range']} (khoảng {m['typical_count']} câu)"
+                    for m in missing_mondais
+                ])
+            )
+        if missing_question_numbers:
+            nums_str = ", ".join(str(n) for n in missing_question_numbers)
+            missing_parts.append(f"Các số thứ tự câu hỏi đang bị thiếu trên đề: {nums_str}.")
+        missing_desc = "\n".join(missing_parts) if missing_parts else "- Rà soát lại toàn bộ câu hỏi trên trang."
 
         targeted_prompt = f"""Bạn là chuyên gia số hóa đề thi JLPT cấp {jlpt_level}.
 Trang {page_num} của file PDF đề thi đang bị hệ thống nghi ngờ bỏ sót câu hỏi.
-Cụ thể, đề thi đang THIẾU các dạng bài (Mondai) sau:
 {missing_desc}
 
 ## NHIỆM VỤ ĐẶC BIỆT CỦA BẠN:
-1. Hãy đọc từng dòng trên trang ảnh {page_num} và tìm kiếm TẤT CẢ các câu hỏi thuộc các Mondai trên.
-2. ĐẶC BIỆT CHÚ Ý DẠNG ORTHOGRAPHY (表記 - CÁCH VIẾT CHỮ HÁN):
-   - Đề bài có từ Hiragana gạch chân đặt trong ngoặc vuông: ví dụ `すずきさんは 【あおい】 シャツを きて います。`
-   - 4 phương án lựa chọn là chữ Hán: 1. 青い 2. 黒い 3. 赤い 4. 白い.
-   - Gán `mondai_code`: "ORTHOGRAPHY".
-3. Trích xuất đầy đủ câu hỏi và 4 phương án (1, 2, 3, 4), mặc định `is_correct: false`.
-4. Trả về đúng format JSON (không kèm markdown fences):
+1. Hãy đọc từng dòng trên trang ảnh {page_num} và trích xuất TẤT CẢ các câu hỏi chính thức có mặt trên trang (bỏ qua câu ví dụ れい/例).
+2. Ghi chính xác `raw_question_number` và `question_number` đúng theo số thứ tự in trên trang đề thi.
+3. TUYỆT ĐỐI KHÔNG BỎ SÓT câu hỏi dù các phương án lựa chọn có chữ Hán gần giống nhau hoặc chữ nhiễu (đặc biệt ở dạng 表記 / ORTHOGRAPHY): hãy ghi ký tự Unicode gần giống nhất cho đủ cả 4 phương án 1, 2, 3, 4.
+4. Trích xuất đầy đủ câu hỏi, `mondai_code` đúng theo dạng bài trên trang và 4 phương án (1, 2, 3, 4), mặc định `is_correct: false`.
+5. Trả về đúng format JSON (không kèm markdown fences):
 {{
   "page_number": {page_num},
   "questions": [
     {{
-      "question_number": 10,
+      "raw_question_number": 11,
+      "question_number": 11,
       "mondai_code": "ORTHOGRAPHY",
       "question_text": "すずきさんは 【あおい】 シャツを きて います。",
       "star_position": null,
@@ -2233,7 +2547,7 @@ Cụ thể, đề thi đang THIẾU các dạng bài (Mondai) sau:
     }}
   ]
 }}
-Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa hoặc hướng dẫn), trả về: {{"page_number": {page_num}, "questions": []}}
+Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang hoa văn hoặc hướng dẫn), trả về: {{"page_number": {page_num}, "questions": []}}
 """
         try:
             response = self._generate_with_fallback(
@@ -2683,49 +2997,87 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa hoặc h
                 for q in cloze_qs:
                     q["passage"] = master_cloze_passage.copy()
 
-        # 3. Kế thừa tuần tự cho các bài đọc hiểu xuyên trang (MEDIUM_PASSAGE, LONG_PASSAGE, SHORT_PASSAGE)
-        # TUYỆT ĐỐI KHÔNG áp dụng cho INFORMATION_RETRIEVAL (Mondai 6) để tránh câu 32 bị ghi đè thành MEDIUM_PASSAGE.
+        # 3. Kế thừa và hợp nhất bài đọc hiểu nhiều câu xuyên trang (MEDIUM_PASSAGE, LONG_PASSAGE, INTEGRATED, THEMATIC).
+        # KHÔNG áp dụng cho SHORT_PASSAGE (vì mỗi câu đọc hiểu ngắn là 1 bài đọc độc lập) và INFORMATION_RETRIEVAL (đã xử lý ở bước 1).
         active_passage = None
         active_mondai = None
+        active_group: List[Dict[str, Any]] = []
 
         for q in questions:
             m_code = q.get("mondai_code")
-            # INFORMATION_RETRIEVAL là câu hỏi độc lập của Mondai 6, xóa ngữ cảnh kế thừa
-            if m_code == "INFORMATION_RETRIEVAL":
-                active_passage = None
-                active_mondai = None
-                continue
-
-            # Bao phủ toàn bộ các dạng đọc hiểu từ N5 đến N1:
-            # N5/N4: SHORT_PASSAGE, MEDIUM_PASSAGE
-            # N3: SHORT_PASSAGE, MEDIUM_PASSAGE, LONG_PASSAGE
-            # N2/N1: SHORT_PASSAGE, MEDIUM_PASSAGE, INTEGRATED_COMPREHENSION, THEMATIC_COMPREHENSION
-            is_reading = m_code in {
-                "SHORT_PASSAGE", "MEDIUM_PASSAGE", "LONG_PASSAGE",
+            is_multi_q_reading = m_code in {
+                "MEDIUM_PASSAGE", "LONG_PASSAGE",
                 "INTEGRATED_COMPREHENSION", "THEMATIC_COMPREHENSION"
             }
-            if not is_reading:
+            if not is_multi_q_reading:
                 active_passage = None
                 active_mondai = None
+                active_group = []
                 continue
 
             p = q.get("passage")
             p_text = (p.get("content_jp", "") if (p and isinstance(p, dict)) else "").strip()
+            p_plain_len = len(cls._normalize_passage_plain(p_text))
 
-            if p_text and len(p_text) >= 100:
-                # Gặp một bài đọc hoàn chỉnh mới
-                active_passage = p
-                active_mondai = m_code
+            if p_text and p_plain_len >= 40:
+                if (
+                    active_passage
+                    and active_mondai == m_code
+                    and cls._is_same_reading_passage(active_passage.get("content_jp", ""), p_text)
+                ):
+                    # Cùng 1 bài đọc (chỉ khác xuống dòng / furigana / bị cắt đoạn cuối):
+                    # Ưu tiên bản có độ dài văn bản thuần (bỏ <ruby>/<rt>) dài hơn; hòa thì ưu tiên bản có furigana dài hơn.
+                    active_text = (active_passage.get("content_jp") or "").strip()
+                    active_plain_len = len(cls._normalize_passage_plain(active_text))
+                    if (p_plain_len, len(p_text)) > (active_plain_len, len(active_text)):
+                        active_passage = p
+                        for prev_q in active_group:
+                            prev_q["passage"] = active_passage.copy()
+                    q["passage"] = active_passage.copy()
+                    active_group.append(q)
+                    logger.info(
+                        f"📖 Câu {q.get('question_number')} đã hợp nhất bài đọc trùng nội dung với câu trước ({active_mondai})"
+                    )
+                else:
+                    # Gặp một bài đọc hoàn chỉnh mới thực sự khác nội dung
+                    active_passage = p
+                    active_mondai = m_code
+                    active_group = [q]
             elif active_passage and active_mondai == m_code:
                 # Kế thừa bài đọc đầy đủ của câu trước cùng bài đọc xuyên trang
-                if not p or not p_text or len(p_text) < 100:
-                    q["passage"] = active_passage.copy()
-                    logger.info(f"📖 Câu {q.get('question_number')} đã tự động kế thừa bài đọc xuyên trang từ câu trước ({active_mondai})")
+                q["passage"] = active_passage.copy()
+                active_group.append(q)
+                logger.info(f"📖 Câu {q.get('question_number')} đã tự động kế thừa bài đọc xuyên trang từ câu trước ({active_mondai})")
             else:
                 active_passage = None
                 active_mondai = None
+                active_group = []
 
         return questions
+
+    @staticmethod
+    def _normalize_passage_plain(text: str) -> str:
+        """Chuẩn hóa nội dung bài đọc để so sánh (bỏ thẻ <ruby>/<rt>/<rp>, HTML, khoảng trắng, dấu câu)."""
+        if not text:
+            return ""
+        no_rt = re.sub(r'<(?:rt|rp)>.*?</(?:rt|rp)>', '', text, flags=re.IGNORECASE | re.DOTALL)
+        no_tags = re.sub(r'<[^>]+>', '', no_rt)
+        return re.sub(r'[\s　、。！？,.!?「」『』()（）・…]+', '', no_tags)
+
+    @classmethod
+    def _is_same_reading_passage(cls, text_a: str, text_b: str) -> bool:
+        """Kiểm tra 2 đoạn passage có phải là cùng 1 bài đọc bị trích xuất lệch xuống dòng/furigana/cắt đuôi hay không."""
+        norm_a = cls._normalize_passage_plain(text_a)
+        norm_b = cls._normalize_passage_plain(text_b)
+        if len(norm_a) < 40 or len(norm_b) < 40:
+            return False
+        short_s, long_s = (norm_a, norm_b) if len(norm_a) <= len(norm_b) else (norm_b, norm_a)
+        # 1. Một bản là bản đầy đủ chứa trọn bản kia (vd: bản ở trang sau bị cắt mất câu cuối)
+        if len(short_s) >= 40 and short_s in long_s:
+            return True
+        # 2. Độ tương đồng văn bản cao (>= 78%) trên phần nội dung bài đọc
+        ratio = difflib.SequenceMatcher(None, norm_a[:400], norm_b[:400]).ratio()
+        return ratio >= 0.78
 
     # ================================================================
     # PRIVATE: Infer mondai code
