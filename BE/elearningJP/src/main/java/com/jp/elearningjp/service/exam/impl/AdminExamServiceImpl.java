@@ -204,7 +204,7 @@ public class AdminExamServiceImpl implements AdminExamService {
 
                         ReadingPassage passage = null;
                         if (qReq.getPassage() != null && qReq.getPassage().getContentJp() != null && !qReq.getPassage().getContentJp().isBlank()) {
-                            String pKey = qReq.getPassage().getContentJp().trim();
+                            String pKey = normalizePassageDedupKey(qReq.getPassage().getContentJp(), qReq.getPassage().getImageUrl());
                             if (sectionPassageCache.containsKey(pKey)) {
                                 passage = sectionPassageCache.get(pKey);
                             } else {
@@ -1010,7 +1010,7 @@ public class AdminExamServiceImpl implements AdminExamService {
                     for (ReviewQuestionResponse qSnap : secSnap.getQuestions()) {
                         ReadingPassage passage = null;
                         if (qSnap.getPassage() != null && qSnap.getPassage().getContentJp() != null && !qSnap.getPassage().getContentJp().isBlank()) {
-                            String pKey = qSnap.getPassage().getContentJp().trim();
+                            String pKey = normalizePassageDedupKey(qSnap.getPassage().getContentJp(), qSnap.getPassage().getImageUrl());
                             if (restoredPassages.containsKey(pKey)) {
                                 passage = restoredPassages.get(pKey);
                             } else {
@@ -1466,6 +1466,21 @@ public class AdminExamServiceImpl implements AdminExamService {
         log.info("Updated basic info for examId={}: title='{}', level={}, duration={}",
                 examId, saved.getTitle(), saved.getJlptLevel(), saved.getTotalDurationMinutes());
         return examMapper.toSummaryResponse(saved);
+    }
+
+    /**
+     * Chuẩn hóa nội dung bài đọc để gom chung các câu hỏi thuộc cùng 1 bài đọc (N5..N1)
+     * kể cả khi khác dấu xuống dòng, khoảng trắng hoặc thẻ furigana {@code <ruby>/<rt>}.
+     */
+    private static String normalizePassageDedupKey(String contentJp, String imageUrl) {
+        if (contentJp == null) {
+            return "";
+        }
+        String withoutRt = contentJp.replaceAll("(?is)<(?:rt|rp)>.*?</(?:rt|rp)>", "");
+        String withoutTags = withoutRt.replaceAll("<[^>]+>", "");
+        String normalized = withoutTags.replaceAll("[\\s\\u3000]+", "");
+        String base = normalized.isEmpty() ? contentJp.trim() : normalized;
+        return (imageUrl != null && !imageUrl.isBlank()) ? (base + "||" + imageUrl.trim()) : base;
     }
 }
 

@@ -1,7 +1,7 @@
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock'
 import { toast } from 'sonner'
 import { confirmDialog } from '@/components/common/ConfirmModal'
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { examService } from '@/services/exam.service'
 import { aiFetch } from '@/services/ai.service'
@@ -123,6 +123,30 @@ export const AdminExamPreviewPage: React.FC = () => {
   // Modal: Trích xuất AI cho riêng Section này
   const [isAiSectionModalOpen, setIsAiSectionModalOpen] = useState<boolean>(false)
   const [aiSectionLoading, setAiSectionLoading] = useState<boolean>(false)
+  const [aiApplyingQuestions, setAiApplyingQuestions] = useState<boolean>(false)
+  const [aiElapsedSeconds, setAiElapsedSeconds] = useState<number>(0)
+  const aiAbortControllerRef = useRef<AbortController | null>(null)
+
+  // Đếm thời gian thực tế trong khi AI đang phân tích để người dùng biết tiến độ
+  useEffect(() => {
+    if (!aiSectionLoading) {
+      setAiElapsedSeconds(0)
+      return
+    }
+    const startedAt = Date.now()
+    setAiElapsedSeconds(0)
+    const timer = window.setInterval(() => {
+      setAiElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [aiSectionLoading])
+
+  // Hủy request AI nếu người dùng rời trang
+  useEffect(() => {
+    return () => {
+      aiAbortControllerRef.current?.abort()
+    }
+  }, [])
   const [aiSectionError, setAiSectionError] = useState<string | null>(null)
   const [aiAudioFile, setAiAudioFile] = useState<File | null>(null)
   const [aiPdfFiles, setAiPdfFiles] = useState<File[]>([])
@@ -583,9 +607,24 @@ export const AdminExamPreviewPage: React.FC = () => {
     }
   }
 
+  // Hủy quá trình phân tích AI đang chạy (ngắt thật sự request mạng qua AbortController)
+  const handleCancelAiExtraction = () => {
+    if (aiAbortControllerRef.current) {
+      aiAbortControllerRef.current.abort()
+      aiAbortControllerRef.current = null
+    }
+    setAiSectionLoading(false)
+    setAiSectionError(null)
+    toast.info('Đã hủy phân tích AI')
+  }
+
   // Xử lý AI Section Extractor (Trích xuất cho riêng phần này)
   const handleRunAiSectionExtraction = async () => {
     if (!activeSection) return
+    aiAbortControllerRef.current?.abort()
+    const controller = new AbortController()
+    aiAbortControllerRef.current = controller
+
     setAiSectionLoading(true)
     setAiSectionError(null)
 
@@ -614,12 +653,14 @@ export const AdminExamPreviewPage: React.FC = () => {
         const res = await aiFetch(`/api/v1/ai/extract-section?section_type=LISTENING&jlpt_level=${previewData?.jlptLevel || 'N5'}`, {
           method: 'POST',
           body: formData,
+          signal: controller.signal,
         })
         if (!res.ok) {
           const errData = await res.json().catch(() => null)
           throw new Error(errData?.detail || 'AI không thể xử lý file audio/PDF đề nghe. Vui lòng kiểm tra lại.')
         }
         const result = await res.json()
+        if (controller.signal.aborted) return
         const items = result.questions || []
         setAiExtractedQuestions(items)
         // Lưu audio_url tổng của section nghe để tự động fill vào section khi apply
@@ -647,21 +688,29 @@ export const AdminExamPreviewPage: React.FC = () => {
         const res = await aiFetch(`/api/v1/ai/extract-section?section_type=${secType}&jlpt_level=${previewData?.jlptLevel || 'N5'}`, {
           method: 'POST',
           body: formData,
+          signal: controller.signal,
         })
         if (!res.ok) {
           const errData = await res.json().catch(() => null)
           throw new Error(errData?.detail || 'AI không thể trích xuất file PDF.')
         }
         const result = await res.json()
+        if (controller.signal.aborted) return
         if (result.passage) {
           setAiExtractedPassage(result.passage)
         }
         setAiExtractedQuestions(result.questions || [])
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        return
+      }
       setAiSectionError(err.message || 'Lỗi khi phân tích bằng AI')
     } finally {
-      setAiSectionLoading(false)
+      if (aiAbortControllerRef.current === controller) {
+        aiAbortControllerRef.current = null
+        setAiSectionLoading(false)
+      }
     }
   }
 
@@ -669,7 +718,7 @@ export const AdminExamPreviewPage: React.FC = () => {
   const handleApplyAiQuestionsToSection = async () => {
     if (!examId || !activeSection) return
     try {
-      setAiSectionLoading(true)
+      setAiApplyingQuestions(true)
       const isListening = activeSection.sessionType === 'LISTENING'
 
       // Nếu người dùng chọn GHI ĐÈ và phần thi này đang có câu hỏi -> Xóa sạch các câu cũ
@@ -779,7 +828,7 @@ export const AdminExamPreviewPage: React.FC = () => {
     } catch (err: any) {
       toast.error(err.message || 'Lỗi khi lưu câu hỏi AI vào phần thi')
     } finally {
-      setAiSectionLoading(false)
+      setAiApplyingQuestions(false)
     }
   }
 
@@ -2201,8 +2250,15 @@ export const AdminExamPreviewPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setIsAiSectionModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                disabled={aiApplyingQuestions}
+                onClick={() => {
+                  if (aiSectionLoading) {
+                    handleCancelAiExtraction()
+                  }
+                  setIsAiSectionModalOpen(false)
+                }}
+                title={aiSectionLoading ? 'Hủy phân tích và đóng' : 'Đóng'}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2433,19 +2489,72 @@ export const AdminExamPreviewPage: React.FC = () => {
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={handleRunAiSectionExtraction}
-                disabled={aiSectionLoading || (isCurrentSectionListening ? (!aiAudioFile && aiPdfFiles.length === 0) : aiPdfFiles.length === 0)}
-                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
-              >
-                {aiSectionLoading ? (
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                ) : (
+              {aiSectionLoading ? (
+                <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-2.5">
+                  {(() => {
+                    const estSec = isCurrentSectionListening ? 110 : 50
+                    const pct = Math.min(94, Math.max(8, Math.round((aiElapsedSeconds / estSec) * 90)))
+                    const mins = String(Math.floor(aiElapsedSeconds / 60)).padStart(2, '0')
+                    const secs = String(aiElapsedSeconds % 60).padStart(2, '0')
+                    const stageLabel = isCurrentSectionListening
+                      ? aiElapsedSeconds < 12
+                        ? 'Đang tải file Audio & cắt tranh từ PDF...'
+                        : aiElapsedSeconds < 55
+                        ? 'AI đang nghe và tách mốc giây từng câu hỏi...'
+                        : aiElapsedSeconds < 95
+                        ? 'Đang chép kịch bản hội thoại & ghép tranh minh họa...'
+                        : 'Sắp xong, đang khớp đáp án và tổng hợp dữ liệu...'
+                      : aiElapsedSeconds < 10
+                      ? 'Đang tải file PDF & nhận diện các trang đề thi...'
+                      : aiElapsedSeconds < 35
+                      ? 'AI đang đọc từng trang câu hỏi & bài đọc (song song)...'
+                      : aiElapsedSeconds < 60
+                      ? 'Đang rà soát cấu trúc Mondai & khớp bảng đáp án...'
+                      : 'Đang quét bổ sung câu hỏi và hoàn tất...'
+                    return (
+                      <>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 font-semibold text-indigo-800 min-w-0">
+                            <div className="w-3.5 h-3.5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin shrink-0" />
+                            <span className="truncate">{stageLabel}</span>
+                          </div>
+                          <span className="font-mono font-bold text-indigo-700 shrink-0">
+                            {mins}:{secs}
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-indigo-100 overflow-hidden">
+                          <div
+                            className="h-full bg-indigo-600 rounded-full transition-all duration-700"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span>
+                            Dự kiến: {isCurrentSectionListening ? '~1–2 phút (tùy độ dài file MP3)' : '~30–60 giây'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCancelAiExtraction}
+                            className="px-3 py-1 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 font-semibold transition cursor-pointer"
+                          >
+                            Hủy phân tích
+                          </button>
+                        </div>
+                      </>
+                    )
+                  })()}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRunAiSectionExtraction}
+                  disabled={isCurrentSectionListening ? (!aiAudioFile && aiPdfFiles.length === 0) : aiPdfFiles.length === 0}
+                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
+                >
                   <Sparkles className="w-4 h-4 text-amber-300" />
-                )}
-                <span>{aiSectionLoading ? 'AI đang phân tích...' : 'Bắt đầu phân tích bằng AI'}</span>
-              </button>
+                  <span>Bắt đầu phân tích bằng AI</span>
+                </button>
+              )}
 
               {/* Kết quả trích xuất được */}
               {aiExtractedQuestions.length > 0 && (
@@ -2541,8 +2650,8 @@ export const AdminExamPreviewPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleApplyAiQuestionsToSection}
-                    disabled={aiSectionLoading}
-                    className={`w-full mt-2 py-2.5 text-white font-bold rounded-xl text-xs shadow transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    disabled={aiSectionLoading || aiApplyingQuestions}
+                    className={`w-full mt-2 py-2.5 text-white font-bold rounded-xl text-xs shadow transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
                       aiSaveMode === 'OVERWRITE' && (activeSection?.questions?.length || 0) > 0
                         ? 'bg-amber-600 hover:bg-amber-700'
                         : 'bg-emerald-600 hover:bg-emerald-700'

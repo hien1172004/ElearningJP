@@ -787,13 +787,22 @@ def apply_manifest_to_questions(
             has_bboxes = all("page" in g and g.get("bboxes") for g in b1)
             if b1 and has_bboxes:
                 p_min = min(g["page"] for g in b1)
+                m1_by_raw: Dict[int, Dict[str, Any]] = {}
+                for q in m1_questions:
+                    rn = q.get("raw_question_number")
+                    if rn is not None:
+                        try:
+                            m1_by_raw[int(rn)] = q
+                        except (ValueError, TypeError):
+                            pass
                 for g in b1:
                     p = g.get("page", p_min)
                     y_r = g.get("y_ratio", 0.0)
                     is_top = (y_r < 0.35)
                     q_idx = (p - p_min) * 2 + (0 if is_top else 1)
-                    if q_idx < len(m1_questions):
-                        _apply_group_to_question(m1_questions[q_idx], g)
+                    target_q = m1_by_raw.get(q_idx + 1) if m1_by_raw else (m1_questions[q_idx] if q_idx < len(m1_questions) else None)
+                    if target_q is not None:
+                        _apply_group_to_question(target_q, g)
                         logger.info(f"🎨 [CROP_JLPT] Đã gán nhóm ảnh trang {p} ({'nửa trên' if is_top else 'nửa dưới'}) vào Mondai 1 Câu {q_idx + 1}")
             else:
                 m1_visual_qs = [q for q in m1_questions if _is_visual_candidate(q)]
@@ -822,19 +831,29 @@ def apply_manifest_to_questions(
 
             if is_m3_example and target_b2:
                 logger.info(f"ℹ️ [CROP_JLPT] Phát hiện và loại bỏ nhóm ảnh câu ví dụ mẫu '例' trang {target_b2[0].get('page')} của Mondai 3.")
-                target_b2 = target_b2[-len(m3_questions):] if len(target_b2) > len(m3_questions) else target_b2[1:]
+                # Chỉ loại bỏ đúng 1 nhóm ví dụ mẫu '例' ở đầu (tránh cắt nhầm Câu 1 khi audio bị thiếu câu)
+                target_b2 = target_b2[1:]
 
             # Định vị chính xác từng câu Mondai 3 theo vị trí vật lý trên trang (2 câu/trang: trên và dưới)
             has_bboxes_m3 = all("page" in g and g.get("bboxes") for g in target_b2)
             if target_b2 and has_bboxes_m3:
                 p_min_m3 = min(g["page"] for g in target_b2)
+                m3_by_raw: Dict[int, Dict[str, Any]] = {}
+                for q in m3_questions:
+                    rn = q.get("raw_question_number")
+                    if rn is not None:
+                        try:
+                            m3_by_raw[int(rn)] = q
+                        except (ValueError, TypeError):
+                            pass
                 for g in target_b2:
                     p = g.get("page", p_min_m3)
                     y_r = g.get("y_ratio", 0.0)
                     is_top = (y_r < 0.35)
                     q_idx = (p - p_min_m3) * 2 + (0 if is_top else 1)
-                    if q_idx < len(m3_questions):
-                        _apply_group_to_question(m3_questions[q_idx], g)
+                    target_q = m3_by_raw.get(q_idx + 1) if m3_by_raw else (m3_questions[q_idx] if q_idx < len(m3_questions) else None)
+                    if target_q is not None:
+                        _apply_group_to_question(target_q, g)
                         logger.info(f"🎨 [CROP_JLPT] Đã gán nhóm ảnh trang {p} ({'nửa trên' if is_top else 'nửa dưới'}) vào Mondai 3 Câu {q_idx + 1}")
             else:
                 for idx, q in enumerate(m3_questions):
