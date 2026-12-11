@@ -44,7 +44,7 @@ interface FormAutosaveOptions<V, U> {
 
 /**
  * Tự lưu form đang soạn dở lên server theo người + bài (docs/lesson-review-design.md mục 5).
- * - Chỉ lưu sau khi người dùng thực sự gõ ({@code markDirty} — gắn vào onInputCapture / onChangeCapture của form),
+ * - Chỉ lưu sau khi người dùng thực sự gõ ({@code markDirty} — gắn vào onInput / onChange của form),
  *   không lưu dữ liệu vừa nạp vào form.
  * - Đóng form / rời trang khi còn lệnh chờ → lưu ngay; lưu thành công → {@code clear()} (xóa bản tự lưu).
  * - Mở lại form có bản tự lưu → {@code offer}: khôi phục cả form nếu bản ghi chưa đổi, còn không thì mở panel
