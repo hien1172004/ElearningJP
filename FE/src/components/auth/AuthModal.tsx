@@ -14,6 +14,7 @@ import {
   getGoogleClientId,
   loadGoogleIdentityServices,
 } from '@/hooks/useGoogleLogin'
+import { GoogleButton } from './GoogleButton'
 import { BrandLogo } from '@/components/common/BrandLogo'
 import { AUTH_EXPIRED_EVENT, type AuthExpiredDetail } from '@/utils/authEvents'
 
@@ -321,10 +322,10 @@ export const AuthModal: React.FC = () => {
         <div
           className={`flex-1 overflow-y-auto px-6 sm:px-8 pb-6 ${mode === 'forgot' ? 'pt-5' : ''}`}
         >
-            {/* ===== Google button chính chủ (chỉ ở tab đăng nhập/đăng ký) ===== */}
+            {/* ===== Nút Google sạch (không lộ email/tên), phủ lớp GSI vô hình để bấm mở thẳng popup Google ===== */}
             {mode !== 'forgot' && (
               <>
-                {isGooglePending && (
+                {isGooglePending ? (
                   <div className="w-full h-11 rounded-md border border-suna bg-surface flex items-center justify-center gap-2.5 text-sm font-semibold text-sumi/80">
                     <span
                       className="inline-block w-4 h-4 border-2 border-suna border-t-ai rounded-full animate-spin"
@@ -332,25 +333,40 @@ export const AuthModal: React.FC = () => {
                     />
                     <span>Đang xác thực với Google…</span>
                   </div>
-                )}
-                {!isGooglePending && googleBtnError && (
+                ) : googleBtnError ? (
                   <div className="w-full py-2.5 px-3 rounded-md border border-suna bg-kinari text-center text-xs text-nibi">
                     Không tải được nút đăng nhập Google. Vui lòng kiểm tra mạng hoặc đăng nhập bằng email bên dưới.
                   </div>
-                )}
+                ) : null}
+
                 <div
                   className={
                     isGooglePending || googleBtnError
                       ? 'hidden'
-                      : 'relative w-full min-h-[44px] flex items-center justify-center'
+                      : 'relative w-full h-11 rounded-md overflow-hidden group cursor-pointer'
                   }
                 >
-                  {!googleBtnReady && (
-                    <div className="absolute inset-0 rounded-md border border-suna bg-kinari/60 animate-pulse" />
-                  )}
+                  {/* Giao diện nút Google sạch bình thường (không lộ tên/email cá nhân) */}
+                  <GoogleButton
+                    onClick={() => {}}
+                    disabled={!googleBtnReady}
+                    label={
+                      mode === 'login'
+                        ? 'Đăng nhập với Google'
+                        : 'Đăng ký với Google'
+                    }
+                    className="pointer-events-none group-hover:bg-gray-50 group-hover:border-gray-400 group-hover:shadow"
+                  />
+
+                  {/* Lớp nút GSI chính chủ phủ lên trên (trong suốt hoàn toàn) để nhận click thật từ người dùng */}
                   <div
                     ref={googleBtnContainerRef}
-                    className="w-full flex justify-center overflow-hidden"
+                    aria-label={
+                      mode === 'login'
+                        ? 'Đăng nhập với Google'
+                        : 'Đăng ký với Google'
+                    }
+                    className="absolute inset-0 z-10 flex items-center justify-center opacity-[0.01] cursor-pointer [&>div]:w-full [&_iframe]:!w-full [&_iframe]:!h-11"
                   />
                 </div>
 
