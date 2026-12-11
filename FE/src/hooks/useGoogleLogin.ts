@@ -31,6 +31,13 @@ interface UseGoogleLoginOptions {
  * Không khai báo `declare global` để tránh xung đột với khai báo `Window.google`
  * ở các file khác (vd: LoginPage) — ta dùng cast cục bộ thay vì augment global.
  */
+interface GooglePromptNotification {
+  isNotDisplayed: () => boolean
+  isSkippedMoment: () => boolean
+  isDismissedMoment?: () => boolean
+  getDismissedReason?: () => string
+}
+
 interface GoogleIdentityServices {
   accounts: {
     id: {
@@ -39,10 +46,7 @@ interface GoogleIdentityServices {
         callback: (response: { credential: string }) => void
       }) => void
       prompt: (
-        notificationCallback?: (notification: {
-          isNotDisplayed: () => boolean
-          isSkippedMoment: () => boolean
-        }) => void,
+        notificationCallback?: (notification: GooglePromptNotification) => void,
       ) => void
       renderButton: (
         parent: HTMLElement,
@@ -53,6 +57,7 @@ interface GoogleIdentityServices {
           text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin'
           shape?: 'rectangular' | 'pill' | 'circle' | 'square'
           width?: number
+          locale?: string
         },
       ) => void
     }
@@ -76,12 +81,12 @@ const GSI_SCRIPT_SRC = 'https://accounts.google.com/gsi/client'
 const DEFAULT_GOOGLE_CLIENT_ID =
   '142602742944-vskbcvgq85k9kgl1469k0f5k2d5h73m0.apps.googleusercontent.com'
 
-function getGoogleClientId(): string {
+export function getGoogleClientId(): string {
   return import.meta.env.VITE_GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID
 }
 
 /** Inject script GSI (idempotent) và chờ tới khi `window.google.accounts.id` sẵn sàng. */
-function loadGoogleIdentityServices(): Promise<GoogleIdentityServices> {
+export function loadGoogleIdentityServices(): Promise<GoogleIdentityServices> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined') {
       reject(new Error('Google Identity Services chỉ chạy trong trình duyệt.'))
@@ -94,23 +99,35 @@ function loadGoogleIdentityServices(): Promise<GoogleIdentityServices> {
       return
     }
 
-    if (!document.getElementById(GSI_SCRIPT_ID)) {
+    let settled = false
+    const existingScript = document.getElementById(GSI_SCRIPT_ID)
+    if (!existingScript) {
       const script = document.createElement('script')
       script.id = GSI_SCRIPT_ID
       script.src = GSI_SCRIPT_SRC
       script.async = true
       script.defer = true
+      script.onerror = () => {
+        script.remove()
+        if (!settled) {
+          settled = true
+          reject(new Error('Không tải được Google Identity Services.'))
+        }
+      }
       document.body.appendChild(script)
     }
 
     const startedAt = Date.now()
     const poll = () => {
+      if (settled) return
       const current = getWindowGoogle()
       if (current.google?.accounts?.id) {
+        settled = true
         resolve(current.google)
         return
       }
       if (Date.now() - startedAt > 10000) {
+        settled = true
         reject(new Error('Timeout khi tải Google Identity Services.'))
         return
       }
@@ -182,10 +199,15 @@ function clickFallbackGoogleButton(
   })
 }
 
+class GoogleLoginCancelledError extends Error {
+  constructor() {
+    super('Người dùng đã hủy đăng nhập Google.')
+    this.name = 'GoogleLoginCancelledError'
+  }
+}
+
 /**
- * Lấy `idToken` từ Google mà không cần user tương tác trực tiếp:
- *  1. Ưu tiên One Tap (`accounts.id.prompt`).
- *  2. Nếu One Tap không hiển thị → fallback render + click nút GSI.
+ * Lấy `idToken` từ Google qua One Tap (`accounts.id.prompt`), có xử lý đóng/hủy và timeout an toàn.
  */
 async function requestGoogleIdToken(
   gsi: GoogleIdentityServices,
@@ -193,16 +215,32 @@ async function requestGoogleIdToken(
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     let settled = false
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error('Hết thời gian chờ Google phản hồi. Vui lòng thử lại.'))
+    }, 15000)
+
+    const clearTimer = () => window.clearTimeout(timeoutId)
 
     const finish = (credential: string) => {
       if (settled) return
       settled = true
+      clearTimer()
       resolve(credential)
+    }
+
+    const cancel = () => {
+      if (settled) return
+      settled = true
+      clearTimer()
+      reject(new GoogleLoginCancelledError())
     }
 
     const fail = (message: string) => {
       if (settled) return
       settled = true
+      clearTimer()
       reject(new Error(message))
     }
 
@@ -219,8 +257,14 @@ async function requestGoogleIdToken(
 
     try {
       gsi.accounts.id.prompt((notification) => {
+        if (notification.isDismissedMoment?.()) {
+          const reason = notification.getDismissedReason?.()
+          if (reason !== 'credential_returned') {
+            cancel()
+          }
+          return
+        }
         if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-          // One Tap không dùng được → thử nút GSI dự phòng.
           clickFallbackGoogleButton(gsi, clientId).then(finish, (e) =>
             fail(
               e instanceof Error
@@ -331,8 +375,13 @@ export function useGoogleLogin(options: UseGoogleLoginOptions = {}) {
         description: 'Chào mừng bạn đến với ElearningJP!',
       })
 
-      const redirectTo = redirectOverride.current || options.redirectTo || '/'
+      const redirectTo = options.redirectTo || redirectOverride.current || '/'
       redirectOverride.current = null
+      try {
+        sessionStorage.removeItem('elearning_google_redirect')
+      } catch {
+        /* ignore */
+      }
       useAuthModalStore.getState().close()
       navigate(resolveLandingPath(user, redirectTo), { replace: true })
     },
@@ -344,7 +393,15 @@ export function useGoogleLogin(options: UseGoogleLoginOptions = {}) {
     },
   })
 
+  const { mutate: mutateGoogle, mutateAsync: mutateGoogleAsync } = mutation
   const [isGoogleLoading, setIsGoogleLoading] = useState(false)
+
+  const loginWithIdToken = useCallback(
+    (idToken: string) => {
+      mutateGoogle(idToken)
+    },
+    [mutateGoogle],
+  )
 
   /**
    * Bắt đầu luồng đăng nhập Google từ nút bấm (không cần GSI render sẵn).
@@ -356,16 +413,21 @@ export function useGoogleLogin(options: UseGoogleLoginOptions = {}) {
       const gsi = await loadGoogleIdentityServices()
       const idToken = await requestGoogleIdToken(gsi, clientId)
 
-      // Ưu tiên đích điều hướng do AuthModal lưu trong sessionStorage.
+      // Ưu tiên đích điều hướng do AuthModal lưu trong sessionStorage (nếu không truyền options.redirectTo).
       try {
         redirectOverride.current =
           sessionStorage.getItem('elearning_google_redirect') || null
+        sessionStorage.removeItem('elearning_google_redirect')
       } catch {
         redirectOverride.current = null
       }
 
-      await mutation.mutateAsync(idToken)
+      await mutateGoogleAsync(idToken)
     } catch (error) {
+      // Người dùng tự đóng hộp thoại Google → không hiện toast lỗi.
+      if (error instanceof GoogleLoginCancelledError) {
+        return
+      }
       // Lỗi HTTP đã được `onError` xử lý; chỉ toast các lỗi phía GSI.
       if (!(error instanceof AxiosError)) {
         toast.error('Đăng nhập Google thất bại', {
@@ -378,14 +440,14 @@ export function useGoogleLogin(options: UseGoogleLoginOptions = {}) {
     } finally {
       setIsGoogleLoading(false)
     }
-  }, [mutation])
+  }, [mutateGoogleAsync])
 
   return {
-    // --- API kiểu mutation (trang /login cũ) ---
-    mutate: mutation.mutate,
+    // --- API kiểu mutation (trang /login & nút GSI chính chủ trong AuthModal) ---
+    mutate: loginWithIdToken,
     isPending: mutation.isPending,
 
-    // --- API kiểu nút bấm (UI mới — AuthModal) ---
+    // --- API kiểu nút bấm dự phòng ---
     startGoogleLogin,
     isLoading: isGoogleLoading || mutation.isPending,
   }

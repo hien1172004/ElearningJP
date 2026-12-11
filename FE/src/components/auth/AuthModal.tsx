@@ -1,16 +1,19 @@
-import React, { useEffect } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Modal, Tabs, Divider, Form, Input, Button, Checkbox } from 'antd'
 import { Mail, Lock, User, Phone, Send, ArrowLeft } from 'lucide-react'
 import { z } from 'zod'
-import { useAuthModalStore, useAuthStore } from '@/stores'
+import { useAuthModalStore, useAuthStore, useThemeStore } from '@/stores'
 import {
   useForgotPassword,
   useGoogleLogin,
   useLogin,
   useRegister,
 } from '@/hooks'
-import { GoogleButton } from './GoogleButton'
+import {
+  getGoogleClientId,
+  loadGoogleIdentityServices,
+} from '@/hooks/useGoogleLogin'
 import { BrandLogo } from '@/components/common/BrandLogo'
 import { AUTH_EXPIRED_EVENT, type AuthExpiredDetail } from '@/utils/authEvents'
 
@@ -72,7 +75,61 @@ export const AuthModal: React.FC = () => {
       close()
     }
   }, [open, isAuthenticated, close])
-  const { startGoogleLogin, isLoading: isGoogleLoading } = useGoogleLogin()
+  const { mutate: googleLoginWithToken, isPending: isGooglePending } = useGoogleLogin({
+    redirectTo: redirectTo ?? undefined,
+  })
+  const resolvedTheme = useThemeStore((s) => s.resolved)
+  const googleBtnContainerRef = useRef<HTMLDivElement | null>(null)
+  const googleLoginRef = useRef(googleLoginWithToken)
+  googleLoginRef.current = googleLoginWithToken
+  const [googleBtnReady, setGoogleBtnReady] = useState(false)
+  const [googleBtnError, setGoogleBtnError] = useState(false)
+
+  // Render nút Google Identity Services chính chủ trong modal:
+  // mở popup chọn tài khoản Google trực tiếp bằng user-gesture, không bị One Tap cooldown hay kẹt "Đang chuyển hướng…"
+  useEffect(() => {
+    if (!open || mode === 'forgot' || isGooglePending) return
+    let cancelled = false
+    setGoogleBtnReady(false)
+    setGoogleBtnError(false)
+
+    loadGoogleIdentityServices()
+      .then((gsi) => {
+        if (cancelled || !googleBtnContainerRef.current) return
+        const container = googleBtnContainerRef.current
+        const fallbackWidth =
+          typeof window !== 'undefined' ? Math.min(window.innerWidth - 96, 360) : 360
+        const width = Math.max(220, Math.min(400, container.clientWidth || fallbackWidth))
+
+        gsi.accounts.id.initialize({
+          client_id: getGoogleClientId(),
+          callback: (response) => {
+            if (response.credential) {
+              googleLoginRef.current(response.credential)
+            }
+          },
+        })
+
+        container.innerHTML = ''
+        gsi.accounts.id.renderButton(container, {
+          type: 'standard',
+          theme: resolvedTheme === 'dark' ? 'filled_black' : 'outline',
+          size: 'large',
+          text: mode === 'register' ? 'signup_with' : 'signin_with',
+          shape: 'rectangular',
+          width,
+          locale: 'vi',
+        })
+        setGoogleBtnReady(true)
+      })
+      .catch(() => {
+        if (!cancelled) setGoogleBtnError(true)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [open, mode, isGooglePending, resolvedTheme])
 
   // Form instances
   const [loginForm] = Form.useForm<LoginFormValues>()
@@ -188,24 +245,12 @@ export const AuthModal: React.FC = () => {
     }
   }
 
-  const handleGoogleLogin = () => {
-    // Lưu redirectTo để sau callback quay lại đúng chỗ
-    try {
-      if (redirectTo) {
-        sessionStorage.setItem('elearning_google_redirect', redirectTo)
-      }
-    } catch {
-      /* ignore */
-    }
-    startGoogleLogin()
-  }
-
   const handleForgotPassword = () => setMode('forgot')
 
   // ------------------------------------------------------------------
   // Render
   // ------------------------------------------------------------------
-  const isPending = isLoginPending || isRegisterPending || isForgotPending
+  const isPending = isLoginPending || isRegisterPending || isForgotPending || isGooglePending
 
   return (
     <Modal
@@ -276,18 +321,38 @@ export const AuthModal: React.FC = () => {
         <div
           className={`flex-1 overflow-y-auto px-6 sm:px-8 pb-6 ${mode === 'forgot' ? 'pt-5' : ''}`}
         >
-            {/* ===== Google button (chỉ ở tab đăng nhập/đăng ký) ===== */}
+            {/* ===== Google button chính chủ (chỉ ở tab đăng nhập/đăng ký) ===== */}
             {mode !== 'forgot' && (
               <>
-                <GoogleButton
-                  onClick={handleGoogleLogin}
-                  loading={isGoogleLoading}
-                  label={
-                    mode === 'login'
-                      ? 'Đăng nhập với Google'
-                      : 'Đăng ký với Google'
+                {isGooglePending && (
+                  <div className="w-full h-11 rounded-md border border-suna bg-surface flex items-center justify-center gap-2.5 text-sm font-semibold text-sumi/80">
+                    <span
+                      className="inline-block w-4 h-4 border-2 border-suna border-t-ai rounded-full animate-spin"
+                      aria-hidden="true"
+                    />
+                    <span>Đang xác thực với Google…</span>
+                  </div>
+                )}
+                {!isGooglePending && googleBtnError && (
+                  <div className="w-full py-2.5 px-3 rounded-md border border-suna bg-kinari text-center text-xs text-nibi">
+                    Không tải được nút đăng nhập Google. Vui lòng kiểm tra mạng hoặc đăng nhập bằng email bên dưới.
+                  </div>
+                )}
+                <div
+                  className={
+                    isGooglePending || googleBtnError
+                      ? 'hidden'
+                      : 'relative w-full min-h-[44px] flex items-center justify-center'
                   }
-                />
+                >
+                  {!googleBtnReady && (
+                    <div className="absolute inset-0 rounded-md border border-suna bg-kinari/60 animate-pulse" />
+                  )}
+                  <div
+                    ref={googleBtnContainerRef}
+                    className="w-full flex justify-center overflow-hidden"
+                  />
+                </div>
 
                 <Divider plain className="!my-4 !text-xs text-gray-400">
                   hoặc {mode === 'login' ? 'đăng nhập' : 'tạo tài khoản'} bằng
