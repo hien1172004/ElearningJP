@@ -38,16 +38,19 @@ public class ExamServiceImpl implements ExamService {
 
     @Override
     public Page<ExamSummaryResponse> getPublishedExams(JlptLevel level, ExamType examType, Pageable pageable) {
+        // Sảnh thi thử JLPT chỉ hiển thị đề độc lập (course IS NULL); đề gắn khóa học lấy qua /exams/course/{courseId}.
         Page<Exam> exams;
         if (level != null && examType != null) {
-            exams = examRepository.findByJlptLevelAndExamTypeAndPublishedTrueAndDeletedFalse(level, examType, pageable);
+            exams = examRepository.findByJlptLevelAndExamTypeAndCourseIsNullAndPublishedTrueAndDeletedFalse(
+                    level, examType, pageable);
         } else if (level != null) {
-            exams = examRepository.findByJlptLevelAndPublishedTrueAndDeletedFalse(level, pageable);
+            exams = examRepository.findByJlptLevelAndCourseIsNullAndPublishedTrueAndDeletedFalse(level, pageable);
+        } else if (examType != null) {
+            exams = examRepository.findByExamTypeAndCourseIsNullAndPublishedTrueAndDeletedFalse(examType, pageable);
         } else {
-            exams = examRepository.findByPublishedTrueAndDeletedFalse(pageable);
+            exams = examRepository.findByCourseIsNullAndPublishedTrueAndDeletedFalse(pageable);
         }
 
-        // Đề gắn khóa: tóm tắt theo bản đã duyệt
         return new PageImpl<>(examSnapshotService.toLearnerSummaries(exams.getContent()),
                 exams.getPageable(), exams.getTotalElements());
     }
