@@ -318,8 +318,8 @@ Hãy đọc kỹ toàn bộ các trang và trích xuất TẤT CẢ các câu h�
 1. QUY TẮC VỀ ĐÁP ÁN VÀ NỘI DUNG (TUYỆT ĐỐI KHÔNG ĐOÁN MÒ ĐÁP ÁN):
    - Mặc định toàn bộ các phương án 1, 2, 3, 4 BẮT BUỘC ĐỂ `is_correct: false` (trừ khi trên trang đề thi in sẵn đáp án chính thức).
    - Trường `explanation_vi` ĐỂ CHUỖI RỖNG `""`.
-   - Mỗi câu hỏi BẮT BUỘC PHẢI CÓ ĐẦY ĐỦ CẢ 4 PHƯƠNG ÁN LỰA CHỌN (options 1, 2, 3, 4).
-   - TUYỆT ĐỐI KHÔNG ĐƯỢC ĐỂ TRỐNG `option_text`. Phải đọc kỹ trên đề thi và trích xuất đúng nội dung từng phương án 1, 2, 3, 4.
+   - Khi 4 phương án lựa chọn (1, 2, 3, 4) CÓ MẶT trong các trang ảnh của batch này: BẮT BUỘC trích xuất nguyên văn đầy đủ cả 4 phương án, KHÔNG để trống `option_text`.
+   - ĐẶC BIỆT QUAN TRỌNG VỚI BÀI ĐỤC LỖ (`TEXT_GRAMMAR`) HOẶC CÂU VẮT QUA TRANG SAU: Nếu trang cuối của batch này chỉ có đoạn văn chứa ô số `【 21 】`, `【 22 】`... mà KHÔNG có 4 phương án lựa chọn in trên các ảnh được gửi (vì phần đáp án nằm ở trang kế tiếp chưa gửi tới), TUYỆT ĐỐI KHÔNG ĐƯỢC TỰ BỊA HOẶC ĐOÁN PHƯƠNG ÁN! Hãy để `"options": []` — batch kế tiếp (có trang gối đầu) sẽ đọc các phương án thật.
 
 2. QUY TẮC BẮT BUỘC VỀ FURIGANA (PHIÊN ÂM CHỮ HÁN TRÊN ĐẦU CHỮ):
    - BẤT KỲ chữ Hán nào có chữ Hiragana nhỏ in phiên âm ở trên đầu (Furigana / ルビ), BẮT BUỘC TRÍCH XUẤT BẰNG THẺ CHUẨN HTML: `<ruby>漢字<rt>ふりがな</rt></ruby>`.
@@ -550,7 +550,7 @@ class GeminiExamParser:
             from google.genai import types as genai_types
             self._client = genai.Client(
                 api_key=self.api_key,
-                http_options=genai_types.HttpOptions(timeout=90_000),
+                http_options=genai_types.HttpOptions(timeout=120_000),
             )
             self._genai = genai
         except ImportError:
@@ -558,15 +558,71 @@ class GeminiExamParser:
                 "Cần cài thư viện google-genai: pip install google-genai"
             )
 
-        self._model_name = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
-        self._fallback_models = ["gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        # Phân tầng model tối ưu cho Free Tier (5 RPM / 20 RPD mỗi Flash đầy đủ; 15 RPM / 500 RPD cho Flash Lite)
+        env_exam_model = (os.environ.get("GEMINI_EXAM_MODEL") or "").strip()
+        env_model = (os.environ.get("GEMINI_MODEL") or "").strip()
+        env_lite_model = (os.environ.get("GEMINI_LITE_MODEL") or "").strip()
+
+        if env_exam_model:
+            heavy_primary = env_exam_model
+        elif env_model and "lite" not in env_model.lower():
+            heavy_primary = env_model
+        else:
+            heavy_primary = "gemini-3.5-flash"
+
+        if env_lite_model:
+            light_primary = env_lite_model
+        elif env_model and "lite" in env_model.lower():
+            light_primary = env_model
+        else:
+            light_primary = "gemini-3.5-flash-lite"
+
+        def _dedup_models(primary: str, pool: List[str]) -> List[str]:
+            out: List[str] = []
+            for m in [primary, *pool]:
+                if m and m not in out:
+                    out.append(m)
+            return out
+
+        heavy_pool = _dedup_models(
+            heavy_primary,
+            [
+                "gemini-3.5-flash",
+                "gemini-3.6-flash",
+                "gemini-3.7-flash",
+                "gemini-3.8-flash",
+                "gemini-flash-latest",
+                light_primary,
+            ],
+        )
+        light_pool = _dedup_models(
+            light_primary,
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-2.5-flash-lite",
+                "gemini-flash-lite-latest",
+                heavy_primary,
+            ],
+        )
+
+        self._model_name = heavy_pool[0]
+        self._fallback_models = heavy_pool[1:]
+        self._light_model_name = light_pool[0]
+        self._light_fallback_models = light_pool[1:]
         self._preferred_model: Optional[str] = None
+        self._preferred_by_tier: Dict[str, Optional[str]] = {"heavy": None, "light": None}
         self._dead_models: set[str] = set()
+        self._no_thinking_level_models: set[str] = set()
         self._cooldown_models: Dict[str, float] = {}
         self._rate_lock = threading.Lock()
         self._last_request_time = 0.0
-        self._min_request_interval = 0.6  # Giãn cách tối thiểu giữa các API call (an toàn RPM, giảm độ trễ)
-        logger.info(f"✅ GeminiExamParser khởi tạo thành công, model: {self._model_name} (fallbacks: {self._fallback_models})")
+        self._min_request_interval = 0.8  # Giãn cách tối thiểu giữa các API call để giảm va chạm RPM
+        logger.info(
+            f"✅ GeminiExamParser khởi tạo thành công | heavy={self._model_name} "
+            f"(fallbacks={self._fallback_models}) | light={self._light_model_name} "
+            f"(fallbacks={self._light_fallback_models})"
+        )
 
     # ================================================================
     # MODULE 4: CACHE TRÍCH XUẤT ĐỀ THI
@@ -711,12 +767,23 @@ class GeminiExamParser:
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Gộp kết quả từ các batch và khử trùng lặp theo (mondai_code, raw_question_number)."""
         merged_questions: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        merged_batch_pages: Dict[Tuple[str, int], List[int]] = {}
         merged_passages: List[Dict[str, Any]] = []
+
+        def _safe_page_int(val: Any) -> Optional[int]:
+            try:
+                return int(val) if val is not None else None
+            except (ValueError, TypeError):
+                return None
 
         for res in all_batch_results:
             if not res:
                 continue
 
+            cur_batch_pages = [
+                p for p in (res.get("_batch_pages") or [])
+                if isinstance(p, int)
+            ]
             passages = res.get("passages", [])
             if passages:
                 merged_passages.extend(passages)
@@ -734,31 +801,72 @@ class GeminiExamParser:
                     key = (m_code, rn_int)
                     if key not in merged_questions:
                         merged_questions[key] = q
+                        merged_batch_pages[key] = cur_batch_pages
                     else:
                         existing_q = merged_questions[key]
+                        ex_batch_pages = merged_batch_pages.get(key) or []
                         existing_opts = len([o for o in (existing_q.get("options") or []) if (o.get("option_text") or "").strip()])
                         new_opts = len([o for o in (q.get("options") or []) if (o.get("option_text") or "").strip()])
                         existing_text_len = len((existing_q.get("question_text") or "").strip())
                         new_text_len = len((q.get("question_text") or "").strip())
 
-                        # Bảo tồn passage nếu một trong hai bản ghi có passage
+                        # Bảo tồn passage đầy đủ nhất giữa 2 bản ghi (hỗ trợ cả dict lẫn str)
                         ex_p = existing_q.get("passage")
                         new_p = q.get("passage")
+                        def _p_len(p_obj: Any) -> int:
+                            if isinstance(p_obj, dict):
+                                return len(p_obj.get("content_jp", "") or "")
+                            if isinstance(p_obj, str):
+                                return len(p_obj.strip())
+                            return 0
                         chosen_p = None
-                        if isinstance(ex_p, dict) and isinstance(new_p, dict):
-                            ex_p_len = len(ex_p.get("content_jp", "") or "")
-                            new_p_len = len(new_p.get("content_jp", "") or "")
-                            chosen_p = new_p if new_p_len >= ex_p_len else ex_p
+                        if ex_p is not None and new_p is not None:
+                            chosen_p = new_p if _p_len(new_p) >= _p_len(ex_p) else ex_p
                         else:
-                            chosen_p = new_p if isinstance(new_p, dict) else (ex_p if isinstance(ex_p, dict) else None)
+                            chosen_p = new_p if new_p is not None else ex_p
 
-                        if (new_opts > existing_opts) or (new_opts == existing_opts and new_text_len > existing_text_len):
+                        # Chống lỗi câu ở trang cuối batch trước (vd: bài đục lỗ TEXT_GRAMMAR có đoạn văn ở trang P,
+                        # đáp án ở trang P+1): batch sau có thấy trang P+1 được ưu tiên thay thế options của batch trước.
+                        # Với câu không phải TEXT_GRAMMAR, chỉ ưu tiên batch sau nếu câu thực sự tiếp nối sang trang sau
+                        # hoặc giữ độ dài đề không bị cắt cụt (tránh ghi đè câu trọn vẹn ở trang P-1..P bằng mảnh cụt trang P).
+                        ex_src = _safe_page_int(existing_q.get("source_page"))
+                        new_src = _safe_page_int(q.get("source_page"))
+                        ex_max_page = max(ex_batch_pages) if ex_batch_pages else None
+                        new_max_page = max(cur_batch_pages) if cur_batch_pages else None
+                        is_cloze_continuation = (
+                            m_code == "TEXT_GRAMMAR"
+                            and ex_max_page is not None
+                            and new_max_page is not None
+                            and new_max_page > ex_max_page
+                        )
+                        is_non_cloze_continuation = (
+                            m_code != "TEXT_GRAMMAR"
+                            and ex_max_page is not None
+                            and new_max_page is not None
+                            and new_max_page > ex_max_page
+                            and ex_src is not None
+                            and ex_src >= ex_max_page
+                            and (
+                                (new_src is not None and new_src > ex_max_page)
+                                or (new_text_len >= int(existing_text_len * 0.8))
+                            )
+                        )
+                        new_sees_continuation = is_cloze_continuation or is_non_cloze_continuation
+
+                        should_replace = (
+                            (new_opts > existing_opts)
+                            or (new_opts == existing_opts and new_opts > 0 and new_sees_continuation)
+                            or (new_opts == existing_opts and new_text_len > existing_text_len)
+                        )
+                        if should_replace:
                             merged_questions[key] = q
+                            merged_batch_pages[key] = cur_batch_pages
                         if chosen_p:
                             merged_questions[key]["passage"] = chosen_p
                 else:
                     temp_key = (m_code, len(merged_questions) + 10000)
                     merged_questions[temp_key] = q
+                    merged_batch_pages[temp_key] = cur_batch_pages
 
         def _safe_sort_key(x):
             raw = x.get("raw_question_number") or x.get("question_number") or 999
@@ -773,48 +881,132 @@ class GeminiExamParser:
         )
         return sorted_questions, merged_passages
 
-    def _generate_with_fallback(self, contents: Any, config: Any = None) -> Any:
-        """Thực hiện gọi Gemini API với cơ chế nhớ model đang hoạt động, bỏ qua model 404 và xử lý Rate Limit (429)."""
+    def _generate_with_fallback(self, contents: Any, config: Any = None, tier: str = "heavy") -> Any:
+        """
+        Thực hiện gọi Gemini API với phân tầng model (heavy vs light), bỏ qua model 404,
+        và xoay vòng pool tức thì kèm cooldown thông minh khi chạm 429 (RPM / RPD) hoặc 503.
+        """
         import time
+
+        tier_key = "light" if tier == "light" else "heavy"
+        if tier_key == "light":
+            primary_model = getattr(self, "_light_model_name", self._model_name)
+            fallback_pool = getattr(self, "_light_fallback_models", self._fallback_models)
+        else:
+            primary_model = self._model_name
+            fallback_pool = self._fallback_models
+
         # Module 3: Adaptive Rate Limiter (thread-safe cho batch song song)
         with self._rate_lock:
             now = time.time()
             elapsed = now - getattr(self, "_last_request_time", 0.0)
-            min_interval = getattr(self, "_min_request_interval", 0.6)
+            min_interval = getattr(self, "_min_request_interval", 0.8)
             if elapsed < min_interval:
                 time.sleep(min_interval - elapsed)
             self._last_request_time = time.time()
 
-            preferred = self._preferred_model
+            pref_map = getattr(self, "_preferred_by_tier", None)
+            preferred = pref_map.get(tier_key) if isinstance(pref_map, dict) else self._preferred_model
             now_cd = time.time()
-            dead_snapshot = set(self._dead_models) | {
+            permanent_dead = set(self._dead_models)
+            dead_snapshot = permanent_dead | {
                 m for m, until in self._cooldown_models.items() if until > now_cd
             }
 
-        ordered = []
-        if preferred and preferred not in dead_snapshot:
+        ordered: List[str] = []
+        # Ưu tiên model chính của tier ngay khi không bị dead/cooldown; nếu đang cooldown thì xoay sang model tiếp theo trong pool
+        if primary_model and primary_model not in dead_snapshot:
+            ordered.append(primary_model)
+        if preferred and preferred not in dead_snapshot and preferred not in ordered:
             ordered.append(preferred)
-        for m in [self._model_name, *self._fallback_models]:
+        for m in fallback_pool:
             if m and m not in dead_snapshot and m not in ordered:
                 ordered.append(m)
-        candidate_models = ordered or [self._model_name]
+
+        all_in_cooldown = not ordered
+        if all_in_cooldown:
+            ordered = [m for m in [primary_model, *fallback_pool] if m and m not in permanent_dead]
+        candidate_models = ordered or [primary_model]
 
         last_error = None
-        for model in candidate_models:
+        for idx_m, model in enumerate(candidate_models):
+            has_next_model = idx_m < len(candidate_models) - 1
+            # Kiểm tra lại trạng thái dead/cooldown cập nhật bởi thread khác giữa chừng
+            with self._rate_lock:
+                if model in self._dead_models and has_next_model:
+                    continue
+                if has_next_model and not all_in_cooldown and self._cooldown_models.get(model, 0.0) > time.time():
+                    continue
+                skip_thinking = model in getattr(self, "_no_thinking_level_models", set())
+
             for attempt in range(2):
                 try:
-                    logger.info(f"Đang gửi request tới Gemini model: {model} (thử {attempt + 1})...")
+                    # Với các model Flash đầy đủ (không phải *-lite), bật thinking_level=LOW để tránh
+                    # mặc định thinking quá sâu (gây chậm 40-55s/batch và cụt JSON ở max_output_tokens).
+                    # Với *-lite giữ mặc định (không gắn thinking_config vì lite mặc định không sinh thought).
+                    call_config = config
+                    if (
+                        call_config is not None
+                        and not skip_thinking
+                        and "lite" not in model.lower()
+                        and getattr(call_config, "thinking_config", None) is None
+                    ):
+                        try:
+                            from google.genai import types as genai_types
+                            if hasattr(call_config, "model_copy"):
+                                call_config = call_config.model_copy(
+                                    update={
+                                        "thinking_config": genai_types.ThinkingConfig(
+                                            thinking_level=genai_types.ThinkingLevel.LOW
+                                        )
+                                    }
+                                )
+                        except Exception:
+                            call_config = config
+
+                    logger.info(f"Đang gửi request tới Gemini model: {model} [tier={tier_key}] (thử {attempt + 1})...")
                     response = self._client.models.generate_content(
                         model=model,
                         contents=contents,
-                        config=config,
+                        config=call_config,
                     )
                     with self._rate_lock:
-                        self._preferred_model = model
+                        if isinstance(getattr(self, "_preferred_by_tier", None), dict):
+                            self._preferred_by_tier[tier_key] = model
+                        if tier_key == "heavy":
+                            self._preferred_model = model
                     return response
                 except Exception as e:
                     err_str = str(e)
                     err_lower = err_str.lower()
+                    # Nếu model cụ thể không hỗ trợ thinking_level=LOW (400 INVALID_ARGUMENT), ghi nhớ và gọi lại mặc định
+                    if (
+                        call_config is not config
+                        and ("400" in err_str or "INVALID_ARGUMENT" in err_str)
+                        and "thinking" in err_lower
+                    ):
+                        with self._rate_lock:
+                            if not hasattr(self, "_no_thinking_level_models"):
+                                self._no_thinking_level_models = set()
+                            self._no_thinking_level_models.add(model)
+                        skip_thinking = True
+                        try:
+                            logger.info(f"Model {model} không hỗ trợ thinking_level=LOW, lưu cache và gọi lại với cấu hình mặc định...")
+                            response = self._client.models.generate_content(
+                                model=model,
+                                contents=contents,
+                                config=config,
+                            )
+                            with self._rate_lock:
+                                if isinstance(getattr(self, "_preferred_by_tier", None), dict):
+                                    self._preferred_by_tier[tier_key] = model
+                                if tier_key == "heavy":
+                                    self._preferred_model = model
+                            return response
+                        except Exception as e2:
+                            e = e2
+                            err_str = str(e)
+                            err_lower = err_str.lower()
                     is_model_not_found = (
                         ("404" in err_str or "NOT_FOUND" in err_str)
                         and ("models/" in err_lower or "is not found" in err_lower or "no longer available" in err_lower)
@@ -827,33 +1019,80 @@ class GeminiExamParser:
                             self._dead_models.add(model)
                             if self._preferred_model == model:
                                 self._preferred_model = None
+                            if isinstance(getattr(self, "_preferred_by_tier", None), dict):
+                                for tk, tv in list(self._preferred_by_tier.items()):
+                                    if tv == model:
+                                        self._preferred_by_tier[tk] = None
                         logger.warning(f"⚠️ Model {model} không khả dụng (404), loại khỏi danh sách fallback.")
                         break
 
-                    is_daily_quota = "per day" in err_str.lower() or "limit exceeded" in err_str.lower()
+                    retry_val: Optional[float] = None
+                    retry_match = re.search(r'retry.*?(\d+(?:\.\d+)?)s', err_str, re.IGNORECASE)
+                    if retry_match:
+                        try:
+                            retry_val = float(retry_match.group(1))
+                        except ValueError:
+                            retry_val = None
+
+                    is_daily_quota = is_rate_limit and (
+                        "per day" in err_lower
+                        or "perday" in err_lower
+                        or "daily" in err_lower
+                        or "rpd" in err_lower
+                        or (retry_val is not None and retry_val > 60.0)
+                    )
                     if is_daily_quota:
                         with self._rate_lock:
-                            self._cooldown_models[model] = time.time() + 600.0
+                            self._cooldown_models[model] = max(
+                                self._cooldown_models.get(model, 0.0),
+                                time.time() + 1800.0,
+                            )
                             if self._preferred_model == model:
                                 self._preferred_model = None
-                        logger.warning(f"⚠️ Model {model} đã dùng hết quota ngày (Daily Quota Exceeded), tạm bỏ qua 10 phút và chuyển sang model tiếp theo...")
+                            if isinstance(getattr(self, "_preferred_by_tier", None), dict):
+                                if self._preferred_by_tier.get(tier_key) == model:
+                                    self._preferred_by_tier[tier_key] = None
+                        logger.warning(
+                            f"⚠️ Model {model} đã hết quota ngày (RPD/Daily), tạm bỏ qua 30 phút và xoay sang model kế tiếp..."
+                        )
                         break
 
                     if is_rate_limit:
-                        wait_sec = 8.0
-                        retry_match = re.search(r'retry.*?(\d+)(?:\.\d+)?s', err_str, re.IGNORECASE)
-                        if retry_match:
-                            retry_val = float(retry_match.group(1))
-                            if retry_val > 60:
-                                logger.warning(f"⚠️ Model {model} yêu cầu chờ {retry_val}s, chuyển ngay sang model tiếp theo...")
-                                break
-                            wait_sec = min(retry_val + 1.5, 30.0)
-                        logger.warning(
-                            f"⚠️ Model {model} chạm giới hạn tốc độ (429 Rate Limit). "
-                            f"Tạm dừng {wait_sec:.1f}s trước khi tiếp tục..."
-                        )
-                        time.sleep(wait_sec)
+                        rpm_cd = min(max(retry_val or 25.0, 20.0), 60.0)
+                        with self._rate_lock:
+                            self._cooldown_models[model] = max(
+                                self._cooldown_models.get(model, 0.0),
+                                time.time() + rpm_cd,
+                            )
+                            if self._preferred_model == model:
+                                self._preferred_model = None
+                            if isinstance(getattr(self, "_preferred_by_tier", None), dict):
+                                if self._preferred_by_tier.get(tier_key) == model:
+                                    self._preferred_by_tier[tier_key] = None
+                        if has_next_model:
+                            logger.warning(
+                                f"⚠️ Model {model} chạm giới hạn RPM (429), cooldown {rpm_cd:.0f}s và xoay ngay sang model kế tiếp..."
+                            )
+                            break
+                        if attempt == 0:
+                            wait_sec = min((retry_val + 1.5) if retry_val else 10.0, 30.0)
+                            logger.warning(
+                                f"⚠️ Model {model} (model cuối trong pool) chạm giới hạn tốc độ (429). "
+                                f"Tạm dừng {wait_sec:.1f}s trước khi thử lại..."
+                            )
+                            time.sleep(wait_sec)
                     else:
+                        if "503" in err_str or "504" in err_str or "unavailable" in err_lower or "deadline_exceeded" in err_lower:
+                            with self._rate_lock:
+                                self._cooldown_models[model] = max(
+                                    self._cooldown_models.get(model, 0.0),
+                                    time.time() + 60.0,
+                                )
+                                if self._preferred_model == model:
+                                    self._preferred_model = None
+                                if isinstance(getattr(self, "_preferred_by_tier", None), dict):
+                                    if self._preferred_by_tier.get(tier_key) == model:
+                                        self._preferred_by_tier[tier_key] = None
                         logger.warning(f"⚠️ Model {model} gặp lỗi ({e}), chuyển sang model tiếp theo...")
                         break
 
@@ -872,6 +1111,7 @@ class GeminiExamParser:
                 return m2.group(1).upper()
 
         # 2. Từ text trang 1 và 2 trong PDF
+        doc = None
         try:
             import fitz
             doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -889,6 +1129,9 @@ class GeminiExamParser:
                 return m_jlpt.group(1).upper()
         except Exception as e:
             logger.debug(f"detect_jlpt_level error: {e}")
+        finally:
+            if doc is not None:
+                doc.close()
 
         return None
 
@@ -960,6 +1203,7 @@ Trả về JSON duy nhất theo format schema mẫu:
             response = self._generate_with_fallback(
                 contents=[prompt] + page_parts,
                 config=config,
+                tier="light",
             )
             if response and response.text:
                 raw_text = response.text.strip()
@@ -979,6 +1223,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                         for o in opts:
                             txt = str(o).strip()
                             txt = re.sub(r'^[1-4①-④A-Da-d][\.\s、:\-]\s*', '', txt)
+                            txt = self.sanitize_ruby_html(txt)
                             clean_opts.append(txt)
                         results[(m, int(rn_match.group(0)))] = clean_opts
                 logger.info(f"✅ [GEMINI_BOOKLET] Đã bóc tách tự động {len(results)} câu hỏi có text options từ PDF nghe!")
@@ -1055,11 +1300,11 @@ Trả về JSON duy nhất theo format schema mẫu:
             logger.warning("⚠️ Không tìm thấy trang hợp lệ sau khi lọc, sử dụng toàn bộ các trang.")
             valid_pages = [(p_idx + 1, rendered_pages_map[p_idx + 1]) for p_idx in range(total_pages)]
 
-        # 2. Gom trang thành các Batch có Overlap 1 trang để chống mất ngữ cảnh câu hỏi nằm giữa ranh giới
-        batches = self._create_overlapping_batches(valid_pages, batch_size=3, overlap=1)
+        # 2. Gom trang thành các Batch có Overlap 1 trang (batch_size=4 tiết kiệm ~35% RPD cho Free Tier)
+        batches = self._create_overlapping_batches(valid_pages, batch_size=4, overlap=1)
         logger.info(
             f"📦 [BATCHING] Đã lọc còn {len(valid_pages)}/{total_pages} trang thực tế. "
-            f"Gom thành {len(batches)} batch (batch_size=3, overlap=1) để gửi Gemini Vision..."
+            f"Gom thành {len(batches)} batch (batch_size=4, overlap=1) để gửi Gemini Vision..."
         )
 
         batch_results: List[Optional[Dict[str, Any]]] = [None] * len(batches)
@@ -1070,6 +1315,8 @@ Trả về JSON duy nhất theo format schema mẫu:
             pages_desc = [p_num for p_num, _ in batch_items]
             logger.info(f"  🚀 [BATCH {b_idx + 1}/{len(batches)}] Đang gửi trang {pages_desc} tới Gemini Vision...")
             res = self._call_gemini_vision_batch(batch_items, jlpt_level)
+            if isinstance(res, dict):
+                res["_batch_pages"] = pages_desc
             return b_idx, pages_desc, res
 
         if max_workers > 1:
@@ -1476,6 +1723,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                         temperature=0.1,
                         max_output_tokens=8192,
                     ),
+                    tier="light",
                 )
                 parsed = self._parse_gemini_json_response(response.text)
                 items = parsed.get("items", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
@@ -1544,10 +1792,18 @@ Trả về JSON duy nhất theo format schema mẫu:
                 return "KNOWLEDGE_READING"
             return n
 
-        for sec_name, sec_data in sections.items():
-            if not isinstance(sec_data, dict):
-                continue
-            sec_key = _canonical_sec_key(sec_name)
+        # Hợp nhất các alias cùng section (vd: "文法・読解" và "GRAMMAR_READING" trên 2 trang bảng đáp án)
+        # trước khi chuẩn hóa để tránh trang sau ghi đè mất đáp án trang trước.
+        canonical_raw_sections: Dict[str, Dict[str, Any]] = {}
+        if isinstance(sections, dict):
+            for sec_name, sec_data in sections.items():
+                if not isinstance(sec_data, dict):
+                    continue
+                sec_key = _canonical_sec_key(str(sec_name))
+                target_map = canonical_raw_sections.setdefault(sec_key, {})
+                cls._deep_merge_answer_map(target_map, sec_data)
+
+        for sec_key, sec_data in canonical_raw_sections.items():
 
             if sec_key == "LISTENING":
                 norm_listening: Dict[str, int] = {}
@@ -1652,6 +1908,19 @@ Trả về JSON duy nhất theo format schema mẫu:
             "flat_answers": combined_flat,
         }
 
+    @classmethod
+    def _deep_merge_answer_map(cls, target: Dict[str, Any], source: Dict[str, Any]) -> None:
+        """Gộp đệ quy dictionary đáp án (giữ nguyên các câu đã có khi 1 section hoặc 1 mondai trải dài qua 2 trang)."""
+        for k, v in source.items():
+            if isinstance(v, dict) and isinstance(target.get(k), dict):
+                cls._deep_merge_answer_map(target[k], v)
+            elif isinstance(v, dict):
+                new_d: Dict[str, Any] = {}
+                cls._deep_merge_answer_map(new_d, v)
+                target[k] = new_d
+            else:
+                target[k] = v
+
     def parse_answer_sheet(
         self,
         file_bytes: bytes,
@@ -1669,22 +1938,25 @@ Trả về JSON duy nhất theo format schema mẫu:
         is_pdf = filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF")
 
         if is_pdf:
+            doc = None
             try:
                 doc = fitz.open(stream=file_bytes, filetype="pdf")
                 for page in doc:
                     img_bytes = self._render_page_to_png(page, dpi=200)
                     images_to_process.append(img_bytes)
-                doc.close()
             except Exception as e:
                 logger.error(f"Lỗi mở PDF bảng đáp án: {e}")
                 return {"sections": {}, "flat_answers": {}}
+            finally:
+                if doc is not None:
+                    doc.close()
         else:
             images_to_process.append(file_bytes)
 
         combined_sections: Dict[str, Dict[str, int]] = {}
         combined_flat: Dict[str, int] = {}
 
-        for idx, img_b in enumerate(images_to_process):
+        def _parse_ans_page(idx: int, img_b: bytes) -> Tuple[int, Optional[Dict[str, Any]]]:
             prompt = ANSWER_SHEET_PROMPT.format(jlpt_level=jlpt_level)
             try:
                 response = self._generate_with_fallback(
@@ -1704,14 +1976,33 @@ Trả về JSON duy nhất theo format schema mẫu:
                         max_output_tokens=4096,
                     ),
                 )
-                res = self._parse_gemini_json_response(response.text)
-                secs = res.get("sections", {})
-                for s_key, s_map in secs.items():
-                    combined_sections.setdefault(s_key, {}).update(s_map)
-                flats = res.get("flat_answers", {})
-                combined_flat.update(flats)
+                return idx, self._parse_gemini_json_response(response.text)
             except Exception as e:
                 logger.error(f"Lỗi gọi Gemini parse bảng đáp án trang {idx + 1}: {e}")
+                return idx, None
+
+        page_results: List[Tuple[int, Optional[Dict[str, Any]]]] = []
+        if len(images_to_process) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(2, len(images_to_process))) as executor:
+                futures = [executor.submit(_parse_ans_page, idx, img_b) for idx, img_b in enumerate(images_to_process)]
+                for fut in futures:
+                    page_results.append(fut.result())
+            page_results.sort(key=lambda x: x[0])
+        else:
+            for idx, img_b in enumerate(images_to_process):
+                page_results.append(_parse_ans_page(idx, img_b))
+
+        for _, res in page_results:
+            if not isinstance(res, dict):
+                continue
+            secs = res.get("sections")
+            if isinstance(secs, dict):
+                for s_key, s_map in secs.items():
+                    if isinstance(s_map, dict):
+                        self._deep_merge_answer_map(combined_sections.setdefault(s_key, {}), s_map)
+            flats = res.get("flat_answers")
+            if isinstance(flats, dict):
+                combined_flat.update(flats)
 
         raw_res = {
             "sections": combined_sections,
@@ -2108,6 +2399,7 @@ Trả về JSON duy nhất theo format schema mẫu:
         extracted_images_dir: Optional[str] = None,
         filename: Optional[str] = None,
         use_cache: bool = True,
+        is_partial_file: bool = False,
     ) -> Dict[str, Any]:
         """
         Parse PDF và lọc câu hỏi theo section_type cụ thể.
@@ -2257,9 +2549,13 @@ Trả về JSON duy nhất theo format schema mẫu:
                             pass
 
         incomplete_option_num_set = set(incomplete_option_nums)
+        # Khi người dùng nạp NHIỀU file PDF tách rời cho cùng 1 section (ví dụ file Ngữ pháp riêng + file Đọc hiểu riêng),
+        # mỗi file lẻ đương nhiên không chứa các Mondai của file kia -> chỉ kích hoạt AUTO-RECOVERY nếu file đó bị sót
+        # số câu nội bộ, thiếu phương án hoặc có trang lỗi, tránh quét lại 4 trang vô ích cho mỗi file!
+        effective_missing_mondais = [] if is_partial_file else missing_mondais
         needs_recovery = (
-            bool(missing_mondais)
-            or (section_type != "LISTENING" and (bool(missing_ranges) or bool(incomplete_option_nums)))
+            bool(effective_missing_mondais)
+            or (section_type != "LISTENING" and (bool(missing_ranges) or bool(incomplete_option_nums) or bool(empty_pages)))
         )
 
         if needs_recovery and rendered_map:
@@ -2274,7 +2570,7 @@ Trả về JSON duy nhất theo format schema mẫu:
             )
             if candidate_pages:
                 logger.info(
-                    f"🔄 [AUTO-RECOVERY] Phát hiện thiếu {len(missing_mondais)} Mondai, "
+                    f"🔄 [AUTO-RECOVERY] Phát hiện thiếu {len(effective_missing_mondais)} Mondai, "
                     f"dải câu sót {missing_ranges}, câu thiếu phương án {sorted(incomplete_option_num_set)}! "
                     f"Tự động quét lại từng trang nghi vấn {candidate_pages}..."
                 )
@@ -2290,7 +2586,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                                 existing_mondai_by_raw_num[ern_i] = eq["mondai_code"]
                         except (ValueError, TypeError):
                             pass
-                missing_mondai_codes = {m.get("mondai_code") for m in missing_mondais if m.get("mondai_code")}
+                missing_mondai_codes = {m.get("mondai_code") for m in effective_missing_mondais if m.get("mondai_code")}
 
                 recovered_questions = []
                 for p_num in candidate_pages:
@@ -2300,7 +2596,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                             p_bytes,
                             jlpt_level,
                             p_num,
-                            missing_mondais,
+                            effective_missing_mondais,
                             missing_question_numbers=target_nums,
                         )
                         if rec_res and rec_res.get("questions"):
@@ -2401,6 +2697,241 @@ Trả về JSON duy nhất theo format schema mẫu:
             "detected_jlpt_level": jlpt_level,
         }
 
+    def recover_missing_mondais_across_files(
+        self,
+        combined_questions: List[Dict[str, Any]],
+        missing_mondais: List[Dict[str, Any]],
+        files_data: List[Dict[str, Any]],
+        jlpt_level: str,
+        section_type: str,
+        missing_question_ranges: Optional[List[str]] = None,
+        max_pages: int = 4,
+    ) -> List[Dict[str, Any]]:
+        """
+        Cứu trợ hậu-gộp (post-merge) khi người dùng tải lên NHIỀU file PDF tách rời cho cùng 1 section
+        và sau khi gộp toàn bộ file vẫn còn thiếu Mondai hoặc khuyết số câu ở ranh giới giữa các file (N5-N1).
+        Chỉ được gọi khi overall_audit phát hiện missing_mondais hoặc missing_question_ranges -> 0 chi phí khi đề đã đủ.
+        """
+        if section_type == "LISTENING" or (not missing_mondais and not missing_question_ranges) or not files_data:
+            return []
+
+        try:
+            import fitz
+        except ImportError:
+            return []
+
+        from .jlpt_rules import infer_mondai_from_spec, parse_missing_question_numbers
+
+        existing_raw_nums = set()
+        for eq in combined_questions:
+            ern = eq.get("raw_question_number") or eq.get("question_number")
+            if ern is not None:
+                try:
+                    existing_raw_nums.add(int(ern))
+                except (ValueError, TypeError):
+                    pass
+
+        missing_mondai_codes = {
+            m.get("mondai_code") for m in (missing_mondais or []) if m.get("mondai_code")
+        }
+        missing_ranges_pairs: List[Tuple[int, int]] = []
+        missing_target_nums_set: set[int] = set()
+        for m in (missing_mondais or []):
+            exp_range = str(m.get("expected_range") or "")
+            # audit_exam_section trả dạng "Câu 34 - 35" hoặc "34 - 35" -> dùng re.search thay vì re.match
+            rm = re.search(r'(\d+)\s*-\s*(\d+)', exp_range)
+            if rm:
+                s_num, e_num = int(rm.group(1)), int(rm.group(2))
+                if s_num <= e_num and (e_num - s_num) <= 40:
+                    missing_ranges_pairs.append((s_num, e_num))
+                    for n in range(s_num, e_num + 1):
+                        if n not in existing_raw_nums:
+                            missing_target_nums_set.add(n)
+            else:
+                sm = re.search(r'(\d+)', exp_range)
+                if sm:
+                    n = int(sm.group(1))
+                    missing_ranges_pairs.append((n, n))
+                    if n not in existing_raw_nums:
+                        missing_target_nums_set.add(n)
+
+        # Gộp thêm các câu bị khuyết ở ranh giới giữa các file (missing_question_ranges)
+        for n in parse_missing_question_numbers(missing_question_ranges):
+            if n not in existing_raw_nums:
+                missing_target_nums_set.add(n)
+                missing_ranges_pairs.append((n, n))
+
+        missing_target_nums = sorted(missing_target_nums_set)
+
+        # Hợp nhất ứng viên vào 1 danh sách duy nhất xếp theo:
+        # (khoảng cách dải câu của file, tránh trang bìa 1, trang chưa dùng vs trang biên, đúng hướng đầu/cuối, f_idx, p_num)
+        # Nhờ vậy file gần nhất & trang không phải bìa luôn được ưu tiên hơn trang bìa/file xa.
+        candidates: List[Tuple[int, int, int, int, int, int, bytes]] = []
+
+        for f_idx, f_entry in enumerate(files_data):
+            pdf_bytes = f_entry.get("pdf_bytes")
+            if not pdf_bytes:
+                continue
+            file_qs = f_entry.get("questions") or []
+            used_pages = set()
+            file_q_nums: List[int] = []
+            for q in file_qs:
+                sp = q.get("source_page")
+                if sp is not None:
+                    try:
+                        used_pages.add(int(sp))
+                    except (ValueError, TypeError):
+                        pass
+                rn = q.get("raw_question_number") or q.get("question_number")
+                if rn is not None:
+                    try:
+                        file_q_nums.append(int(rn))
+                    except (ValueError, TypeError):
+                        pass
+
+            want_after = False
+            want_before = False
+            if not file_q_nums or not missing_ranges_pairs:
+                dist = 0
+            else:
+                min_q, max_q = min(file_q_nums), max(file_q_nums)
+                best_pair = min(
+                    missing_ranges_pairs,
+                    key=lambda pair: 0 if (pair[0] <= max_q and min_q <= pair[1]) else min(abs(pair[0] - max_q), abs(min_q - pair[1])),
+                )
+                dist = 0 if (best_pair[0] <= max_q and min_q <= best_pair[1]) else min(abs(best_pair[0] - max_q), abs(min_q - best_pair[1]))
+                want_after = best_pair[0] > max_q
+                want_before = best_pair[1] < min_q
+
+            min_used = min(used_pages) if used_pages else None
+            max_used = max(used_pages) if used_pages else None
+            boundary_set = {min_used, max_used} if used_pages else set()
+
+            valid_pages_map: Dict[int, bytes] = {}
+            total_doc_pages = 0
+            doc = None
+            try:
+                doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+                total_doc_pages = len(doc)
+                for p_idx in range(total_doc_pages):
+                    p_num = p_idx + 1
+                    # Bỏ qua render các trang nội bộ đã trích xuất câu hỏi (không phải trang biên) để tiết kiệm CPU/RAM
+                    if used_pages and p_num in used_pages and p_num not in boundary_set:
+                        continue
+                    page = doc[p_idx]
+                    img_b = self._render_page_to_png(page, dpi=180)
+                    should_skip, _ = self._should_skip_page(page, img_b)
+                    if not should_skip:
+                        valid_pages_map[p_num] = img_b
+            except Exception as e:
+                logger.warning(f"⚠️ [POST-MERGE RECOVERY] Lỗi mở PDF '{f_entry.get('filename', '')}': {e}")
+                continue
+            finally:
+                if doc is not None:
+                    doc.close()
+
+            eff_min_used = min_used if min_used is not None else 1
+            eff_max_used = max_used if max_used is not None else total_doc_pages
+
+            for p_num, img_b in sorted(valid_pages_map.items()):
+                cover_penalty = 1 if (p_num == 1 and total_doc_pages > 1) else 0
+                if p_num not in used_pages:
+                    is_boundary = 0
+                    if want_after:
+                        dir_rank = 0 if p_num > eff_max_used else 1
+                    elif want_before:
+                        dir_rank = 0 if p_num < eff_min_used else 1
+                    else:
+                        dir_rank = 0
+                    candidates.append((dist, cover_penalty, is_boundary, dir_rank, f_idx, p_num, img_b))
+                elif p_num in boundary_set:
+                    is_boundary = 1
+                    dir_rank = 0 if ((want_after and p_num == eff_max_used) or (want_before and p_num == eff_min_used)) else 1
+                    candidates.append((dist, cover_penalty, is_boundary, dir_rank, f_idx, p_num, img_b))
+
+        candidates.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4], x[5]))
+
+        selected: List[Tuple[int, int, bytes]] = []
+        seen_keys: set[Tuple[int, int]] = set()
+        for _, _, _, _, f_idx, p_num, img_b in candidates:
+            if (f_idx, p_num) in seen_keys:
+                continue
+            seen_keys.add((f_idx, p_num))
+            selected.append((f_idx, p_num, img_b))
+            if len(selected) >= max_pages:
+                break
+
+        if not selected:
+            return []
+
+        logger.info(
+            f"🔄 [POST-MERGE RECOVERY] Sau khi gộp {len(files_data)} file vẫn thiếu {len(missing_mondais or [])} Mondai "
+            f"({sorted(missing_mondai_codes)}), câu thiếu {missing_target_nums}. Quét bổ sung tối đa {len(selected)} trang nghi vấn..."
+        )
+
+        non_reading_codes = {
+            "KANJI_READING", "ORTHOGRAPHY", "CONTEXTUAL_USE", "SYNONYMS",
+            "PROPER_USAGE", "SENTENTIAL_GRAMMAR", "SENTENCE_COMPOSITION",
+        }
+        recovered: List[Dict[str, Any]] = []
+        for f_idx, p_num, p_bytes in selected:
+            remaining_target_nums = [n for n in missing_target_nums if n not in existing_raw_nums]
+            if missing_target_nums and not remaining_target_nums:
+                break
+            rec_res = self._call_gemini_vision_targeted(
+                p_bytes,
+                jlpt_level,
+                p_num,
+                missing_mondais or [],
+                missing_question_numbers=remaining_target_nums or missing_target_nums,
+            )
+            if not (rec_res and rec_res.get("questions")):
+                continue
+            page_added = 0
+            for rq in rec_res["questions"]:
+                rq["source_page"] = p_num
+                if "raw_question_number" not in rq or rq.get("raw_question_number") is None:
+                    rq["raw_question_number"] = rq.get("question_number")
+                rq["options"] = self._normalize_options(rq.get("options", []))
+                if section_type == "VOCABULARY":
+                    rq["passage"] = None
+                    rq["image_url"] = None
+                elif isinstance(rq.get("passage"), str):
+                    p_str = rq["passage"].strip()
+                    rq["passage"] = {"title": "Bài đọc hiểu", "content_jp": p_str} if p_str else None
+                raw_n = None
+                try:
+                    if rq.get("raw_question_number") is not None:
+                        raw_n = int(rq["raw_question_number"])
+                except (ValueError, TypeError):
+                    raw_n = None
+
+                rq["mondai_code"] = infer_mondai_from_spec(
+                    raw_n,
+                    rq.get("question_text", ""),
+                    jlpt_level,
+                    section_type,
+                    rq.get("options"),
+                    current_mondai_code=rq.get("mondai_code"),
+                )
+                if rq.get("mondai_code") in non_reading_codes:
+                    rq["passage"] = None
+                    rq["image_url"] = None
+                    rq["has_visual"] = False
+                if raw_n is not None and raw_n in existing_raw_nums and rq.get("mondai_code") not in missing_mondai_codes:
+                    continue
+
+                self._clean_question_text(rq)
+                recovered.append(rq)
+                if raw_n is not None:
+                    existing_raw_nums.add(raw_n)
+                page_added += 1
+            if page_added > 0:
+                fname = files_data[f_idx].get("filename") or f"file#{f_idx + 1}"
+                logger.info(f"  🎉 [POST-MERGE RECOVERY] Cứu thành công {page_added} câu từ {fname} (trang {p_num})!")
+
+        return recovered
+
     # ================================================================
     # PRIVATE: Gemini Vision Call (Batch & Single)
     # ================================================================
@@ -2436,7 +2967,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                 contents=[genai_types.Content(parts=parts)],
                 config=genai_types.GenerateContentConfig(
                     temperature=0.1,
-                    max_output_tokens=8192,
+                    max_output_tokens=16384,
                 ),
             )
             res = self._parse_gemini_json_response(response.text)
@@ -2482,7 +3013,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                 ],
                 config=genai_types.GenerateContentConfig(
                     temperature=0.1,
-                    max_output_tokens=8192,
+                    max_output_tokens=16384,
                 ),
             )
 
@@ -2564,7 +3095,7 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang h
                 ],
                 config=genai_types.GenerateContentConfig(
                     temperature=0.1,
-                    max_output_tokens=8192,
+                    max_output_tokens=16384,
                 ),
             )
             return self._parse_gemini_json_response(response.text)
@@ -3175,6 +3706,92 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang h
         return result
 
     @staticmethod
+    def sanitize_ruby_html(text: str) -> str:
+        """
+        Chuẩn hóa và tự vá các thẻ HTML furigana (<ruby>/<rt>) bị AI sinh lỗi (áp dụng tổng quát N5-N1):
+        - Vá thẻ đóng sai ngay sau </rt> (vd: <ruby>今<rt>いま</rt></noscript> -> <ruby>今<rt>いま</rt></ruby>).
+        - Vá thẻ kana giả như 語<ご> -> <ruby>語<rt>ご</rt></ruby>.
+        - Bọc thẻ <ruby> cho chuỗi Kanji<rt>kana</rt> bị thiếu <ruby> mở/đóng (vd: 8時<rt>じ</rt> -> 8<ruby>時<rt>じ</rt></ruby>).
+        - Làm phẳng thẻ <ruby> lồng nhau và loại bỏ các thẻ HTML rác không nằm trong allowlist.
+        """
+        if not text or ("<" not in text):
+            return text
+
+        # 1. Vá thẻ đóng sai ngay sau </rt> bên trong khối <ruby> (vd </noscript>, </span>, </rb>...),
+        # nhưng KHÔNG ăn nhầm các thẻ allowlist hợp lệ như </u>, </rp>, </rt>.
+        text = re.sub(
+            r'(<ruby>[^<]*?<rt>[^<]*?</rt>)\s*</(?!ruby\b|u\b|rp\b|rt\b)[a-zA-Z0-9_-]+\s*>',
+            r'\1</ruby>',
+            text,
+            flags=re.IGNORECASE,
+        )
+
+        # 2. Chuyển thẻ kana giả ngay sau chữ Hán (vd: 語<ご>, 時<じ>) thành <ruby> chuẩn
+        text = re.sub(
+            r'([\u4e00-\u9faf々〆ヵヶ]+)<([\u3040-\u309f\u30a0-\u30ff]+)>',
+            r'<ruby>\1<rt>\2</rt></ruby>',
+            text,
+        )
+
+        # 3. Nếu <ruby> mở nhưng bị thiếu </ruby> sau </rt> (chỉ chèn khi không có </ruby> đóng cho khối hiện tại,
+        # để bảo toàn cú pháp HTML5 multi-base như <ruby>日<rt>に</rt>本<rt>ほん</rt></ruby>)
+        def _close_unclosed_ruby(m: re.Match) -> str:
+            seg = m.group(0)
+            after = text[m.end():]
+            next_close = after.lower().find("</ruby>")
+            next_open = after.lower().find("<ruby>")
+            has_matching_close = next_close != -1 and (next_open == -1 or next_close < next_open)
+            if has_matching_close:
+                return seg
+            return seg + "</ruby>"
+
+        text = re.sub(
+            r'<ruby>[^<]*?<rt>[^<]*?</rt>(?!\s*(?:</ruby>|<rp>|<rt>))',
+            _close_unclosed_ruby,
+            text,
+            flags=re.IGNORECASE,
+        )
+
+        # 4. Bọc <ruby> cho các cặp Kanji<rt>kana</rt> bị thiếu <ruby> bao ngoài
+        # Quét tuần tự theo vị trí để tránh bọc trùng các đoạn đã nằm trong <ruby>...</ruby>
+        out_parts: List[str] = []
+        pos = 0
+        for m in re.finditer(r'<ruby>[\s\S]*?</ruby>', text, flags=re.IGNORECASE):
+            prefix = text[pos : m.start()]
+            if "<rt>" in prefix.lower():
+                prefix = re.sub(
+                    r'([\u4e00-\u9faf々〆ヵヶ]+)<rt>([^<]+)</rt>',
+                    r'<ruby>\1<rt>\2</rt></ruby>',
+                    prefix,
+                    flags=re.IGNORECASE,
+                )
+            out_parts.append(prefix)
+            out_parts.append(m.group(0))
+            pos = m.end()
+        tail = text[pos:]
+        if "<rt>" in tail.lower():
+            tail = re.sub(
+                r'([\u4e00-\u9faf々〆ヵヶ]+)<rt>([^<]+)</rt>',
+                r'<ruby>\1<rt>\2</rt></ruby>',
+                tail,
+                flags=re.IGNORECASE,
+            )
+        out_parts.append(tail)
+        text = "".join(out_parts)
+
+        # 5. Làm phẳng <ruby> lồng nhau
+        text = GeminiExamParser.flatten_nested_ruby(text)
+
+        # 6. Loại bỏ các thẻ HTML rác không nằm trong allowlist (giữ ruby, rt, rp, u, br)
+        text = re.sub(
+            r'</?(?!(?:ruby|rt|rp|u|br)\b)[a-zA-Z][a-zA-Z0-9_-]*(?:\s[^>]*)?/?>',
+            '',
+            text,
+            flags=re.IGNORECASE,
+        )
+        return text
+
+    @staticmethod
     def flatten_nested_ruby(text: str) -> str:
         """Loại bỏ thẻ ruby lồng nhau gây lỗi hiển thị furigana xếp chồng trên giao diện."""
         if not text or "<ruby>" not in text:
@@ -3206,30 +3823,29 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang h
         if not text:
             return question
 
-        # Tự động chuẩn hóa Furigana: Nếu gặp dạng 漢字(ふりがな) hoặc 漢字（ふりがな）
-        # tự động chuyển đổi thành thẻ HTML <ruby>漢字<rt>ふりがな</rt></ruby> chuẩn
-        text = GeminiExamParser.flatten_nested_ruby(text)
+        # Tự động chuẩn hóa Furigana: vá thẻ lỗi và chuyển dạng 漢字(ふりがな) thành <ruby> chuẩn
+        text = GeminiExamParser.sanitize_ruby_html(text)
         text = re.sub(
             r'([\u4e00-\u9faf]+)[(（]([\u3040-\u309f]+)[)）]',
             r'<ruby>\1<rt>\2</rt></ruby>',
             text
         )
-        text = GeminiExamParser.flatten_nested_ruby(text)
+        text = GeminiExamParser.sanitize_ruby_html(text)
         # Loại bỏ các dấu markdown ** quanh chữ Hán nếu Gemini vô tình sinh ra
         text = re.sub(r'\*\*([\u4e00-\u9faf]+)\*\*', r'\1', text)
 
         for opt in question.get("options") or []:
             if opt.get("option_text"):
-                opt["option_text"] = GeminiExamParser.flatten_nested_ruby(opt["option_text"])
+                opt["option_text"] = GeminiExamParser.sanitize_ruby_html(opt["option_text"])
 
         # Chuẩn hóa cả trong passage nếu có
         if question.get("passage") and isinstance(question["passage"], dict):
             question["passage"] = GeminiExamParser._sanitize_passage_title_and_content(question["passage"])
             if question["passage"].get("content_jp"):
                 c_jp = question["passage"]["content_jp"]
-                c_jp = GeminiExamParser.flatten_nested_ruby(c_jp)
+                c_jp = GeminiExamParser.sanitize_ruby_html(c_jp)
                 c_jp = re.sub(r'([\u4e00-\u9faf]+)[(（]([\u3040-\u309f]+)[)）]', r'<ruby>\1<rt>\2</rt></ruby>', c_jp)
-                c_jp = GeminiExamParser.flatten_nested_ruby(c_jp)
+                c_jp = GeminiExamParser.sanitize_ruby_html(c_jp)
                 c_jp = re.sub(r'\*\*([\u4e00-\u9faf]+)\*\*', r'\1', c_jp)
                 question["passage"]["content_jp"] = c_jp
 
@@ -3302,8 +3918,9 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang h
             ruby_matches = list(re.finditer(r'<ruby>(.*?)<rt>(.*?)</rt></ruby>', text))
             for m in reversed(ruby_matches):
                 k_word, rt_word = m.group(1).strip(), m.group(2).strip()
-                k_clean = re.sub(r'</?u>', '', k_word)
-                if rt_word in opt_texts or k_clean in opt_texts:
+                k_clean = re.sub(r'</?u>', '', k_word).strip()
+                rt_clean = re.sub(r'</?u>', '', rt_word).strip()
+                if rt_clean in opt_texts or k_clean in opt_texts or "<u>" in m.group(0):
                     text = text[:m.start()] + f'<u>{k_clean}</u>' + text[m.end():]
 
             # 3. Nếu chưa có <u> và có <ruby>, nếu câu chỉ có 1 khối <ruby>, đó chính là từ cần hỏi
@@ -3336,14 +3953,57 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang h
                     except Exception:
                         pass
 
-            # 5. Đảm bảo cuối cùng: Bất kỳ thẻ <u> nào chứa <ruby> đều phải lột sạch <rt>
-            text = re.sub(r'<u>\s*<ruby>(.*?)(?:<rt>.*?</rt>)?</ruby>\s*</u>', r'<u>\1</u>', text)
+            # 5. Đảm bảo cuối cùng: Bất kỳ thẻ <u>...</u> nào (kể cả kèm okurigana như <u><ruby>新<rt>あたら</rt></ruby>しい</u>)
+            # đều phải lột sạch <ruby>/<rt> bên trong để không bao giờ lộ cách đọc.
+            text = re.sub(
+                r'<u>([\s\S]*?)</u>',
+                lambda m: "<u>" + re.sub(r'<ruby>([\s\S]*?)(?:<rt>[\s\S]*?</rt>)?</ruby>', r'\1', m.group(1)) + "</u>",
+                text,
+            )
             text = re.sub(r'<ruby>\s*<u>(.*?)</u>(?:<rt>.*?</rt>)?</ruby>', r'<u>\1</u>', text)
             question["question_text"] = text
 
         # 2b. Dạng cách viết chữ Hán (ORTHOGRAPHY - Hiragana -> Hán tự):
         # Từ trong câu hỏi là Hiragana (e.g. あおい), 4 options là chữ Hán (青い, 黒い, 赤い, 白い)
         elif mondai_code == "ORTHOGRAPHY":
+            # Chống lộ đáp án Kanji: nếu AI tự đổi từ Hiragana gạch chân thành <ruby>漢字<rt>hiragana</rt></ruby>
+            # (vd: <ruby>場所<rt><u>ばしょ</u></rt></ruby>, <u><ruby>青<rt>あお</rt></ruby></u>い, hoặc <ruby>青<rt>あお</rt></ruby>い khi câu chưa có từ gạch chân),
+            # lột bỏ chữ Hán và khôi phục về 【hiragana】 nguyên bản (không đụng <ruby> hợp lệ của từ khác trong câu).
+            def _strip_opt_ruby(s: str) -> str:
+                s = re.sub(r'<rt>[\s\S]*?</rt>', '', s, flags=re.IGNORECASE)
+                return re.sub(r'<[^>]+>', '', s).strip()
+
+            opt_kanji_texts = [
+                _strip_opt_ruby(o.get("option_text") or "")
+                for o in question.get("options", [])
+                if o.get("option_text")
+            ]
+            # 1) Bóc trước các thẻ <u>...</u> có chứa <ruby>漢字<rt>hiragana</rt></ruby> (kể cả kèm okurigana như <u><ruby>青<rt>あお</rt></ruby>い</u>)
+            text = re.sub(
+                r'<u>([\s\S]*?<ruby>[\s\S]*?</ruby>[\s\S]*?)</u>',
+                lambda m: "【" + re.sub(
+                    r'<ruby>[^<]*?<rt>(.*?)</rt></ruby>',
+                    lambda rm: re.sub(r'</?u>', '', rm.group(1)).strip(),
+                    m.group(1),
+                ).strip() + "】",
+                text,
+            )
+            # 2) Xử lý <ruby> chứa <u> bên trong hoặc trùng chính xác gốc Kanji của options khi câu chưa có dấu mục tiêu khác
+            has_existing_target = bool(re.search(r'【[^】]+】|<u>[^<]+</u>', re.sub(r'<ruby>[\s\S]*?</ruby>', '', text)))
+            ruby_matches_ortho = list(re.finditer(r'<ruby>(.*?)<rt>(.*?)</rt></ruby>', text))
+            for m in reversed(ruby_matches_ortho):
+                k_part = re.sub(r'</?u>', '', m.group(1)).strip()
+                rt_clean = re.sub(r'</?u>', '', m.group(2)).strip()
+                has_u_inside = "<u>" in m.group(0)
+                k_matches_opt = bool(k_part) and any(
+                    ot == k_part or (ot.startswith(k_part) and len(k_part) >= 1 and len(ot) > len(k_part) and not re.search(r'[\u4e00-\u9faf]', ot[len(k_part):]))
+                    for ot in opt_kanji_texts if ot
+                )
+                if rt_clean and (has_u_inside or (not has_existing_target and k_matches_opt)):
+                    text = text[:m.start()] + f'【{rt_clean}】' + text[m.end():]
+                    has_existing_target = True
+            question["question_text"] = text
+
             if "【" not in text and "<u>" not in text and "「" not in text:
                 try:
                     import pykakasi
@@ -3400,13 +4060,13 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang h
         # 4. Dạng sắp xếp câu có dấu sao ★ (SENTENCE_COMPOSITION):
         elif mondai_code == "SENTENCE_COMPOSITION" or "★" in text:
             star_pos = question.get("star_position")
-            if not isinstance(star_pos, int) or star_pos not in (1, 2, 3, 4):
-                if "★" in text:
-                    prefix = text.split("★")[0]
-                    underlines = re.findall(r'[_＿]{2,}', prefix)
-                    star_pos = min(4, max(1, len(underlines) + 1))
-                else:
-                    star_pos = 3  # Mặc định vị trí 3 chuẩn JLPT
+            if "★" in text:
+                # Cắt bỏ gạch dưới dính sát trước dấu ★ (vd ＿＿★＿＿) để không đếm thừa 1 ô
+                prefix = re.sub(r'[_＿]+$', '', text.split("★", 1)[0])
+                underlines = re.findall(r'[_＿]{2,}', prefix)
+                star_pos = min(4, max(1, len(underlines) + 1))
+            elif not isinstance(star_pos, int) or star_pos not in (1, 2, 3, 4):
+                star_pos = 3  # Mặc định vị trí 3 chuẩn JLPT
             question["star_position"] = star_pos
 
             # Đảm bảo question_text có 4 vị trí gạch với dấu sao ở đúng star_pos

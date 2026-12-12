@@ -1,4 +1,5 @@
 import base64
+import concurrent.futures
 import hashlib
 import logging
 import os
@@ -499,15 +500,27 @@ async def extract_section_endpoint(
                 from exam.crop_jlpt import extract_images_from_pdf
 
             cached_pdf_bytes: list[bytes] = []
+            valid_listening_pdfs: list[tuple[str, bytes]] = []
             for p_file in target_pdf_files:
                 p_bytes = await p_file.read()
                 if not p_bytes:
                     continue
+                valid_listening_pdfs.append((p_file.filename or "", p_bytes))
+
+            if use_gemini and valid_listening_pdfs:
+                parser = get_gemini_parser()
+                for p_filename, p_bytes in valid_listening_pdfs:
+                    det_lvl = parser.detect_jlpt_level(p_bytes, filename=p_filename)
+                    if det_lvl:
+                        jlpt_level = det_lvl
+                        break
+
+            for p_filename, p_bytes in valid_listening_pdfs:
                 cached_pdf_bytes.append(p_bytes)
 
                 # 1.1. Tự động crop toàn bộ tranh ảnh (choices 2x2 & tranh minh hoạ single) bằng OpenCV layout
                 try:
-                    logger.info(f"🖼️ [CROP_JLPT] Đang quét và bóc tách tranh ảnh từ PDF: {p_file.filename}...")
+                    logger.info(f"🖼️ [CROP_JLPT] Đang quét và bóc tách tranh ảnh từ PDF: {p_filename}...")
                     manifest_data = extract_images_from_pdf(
                         pdf_input=p_bytes,
                         output_dir=str(EXTRACTED_IMAGES_DIR),
@@ -528,13 +541,14 @@ async def extract_section_endpoint(
                 if use_gemini and not audio_file:
                     try:
                         parser = get_gemini_parser()
-                        logger.info(f"📄 Trích xuất câu hỏi từ PDF đề thi nghe: {p_file.filename}...")
+                        logger.info(f"📄 Trích xuất câu hỏi từ PDF đề thi nghe: {p_filename}...")
                         p_res = parser.parse_pdf_for_section(
                             pdf_bytes=p_bytes,
                             section_type="LISTENING",
                             jlpt_level=jlpt_level,
                             extracted_images_dir=str(EXTRACTED_IMAGES_DIR),
-                            filename=p_file.filename,
+                            filename=p_filename,
+                            is_partial_file=(len(valid_listening_pdfs) > 1),
                         )
                         if p_res.get("detected_jlpt_level"):
                             jlpt_level = p_res["detected_jlpt_level"]
@@ -542,6 +556,61 @@ async def extract_section_endpoint(
                             pdf_questions.extend(p_res["questions"])
                     except Exception as e:
                         logger.error(f"Lỗi khi trích xuất PDF đề thi nghe qua Gemini: {e}")
+
+        # 1.5. Đọc trước bảng đáp án chính thức (正答表) & text options PDF nghe (nếu có)
+        # để vừa tái sử dụng (không gọi trùng) vừa suy ra số câu chuẩn mỗi Mondai (N5-N1) phục vụ tách câu bị gộp ở đuôi Mondai.
+        pre_ans_bytes: bytes = b""
+        pre_ans_filename: str = ""
+        pre_ans_data: Optional[dict] = None
+        pre_booklet_opts_list: list[dict] = []
+        expected_counts_by_mondai: Dict[str, int] = {}
+
+        try:
+            from .exam.jlpt_rules import get_expected_mondais
+        except ImportError:
+            from exam.jlpt_rules import get_expected_mondais
+        l_specs = get_expected_mondais(jlpt_level, "LISTENING")
+        max_count_by_code = {s.mondai_code: s.max_count for s in l_specs}
+
+        if answer_file:
+            try:
+                pre_ans_bytes = await answer_file.read()
+                pre_ans_filename = answer_file.filename or ""
+            except Exception as e:
+                logger.error(f"Lỗi khi đọc bytes file đáp án nghe: {e}")
+
+        if pre_ans_bytes and use_gemini:
+            try:
+                parser = get_gemini_parser()
+                pre_ans_data = parser.parse_answer_sheet(pre_ans_bytes, pre_ans_filename, jlpt_level)
+                listening_sec = (pre_ans_data or {}).get("sections", {}).get("LISTENING", {})
+                if isinstance(listening_sec, dict):
+                    for spec in l_specs:
+                        m_bucket = listening_sec.get(f"mondai_{spec.mondai_number}")
+                        if isinstance(m_bucket, dict) and m_bucket:
+                            expected_counts_by_mondai[spec.mondai_code] = max(
+                                expected_counts_by_mondai.get(spec.mondai_code, 0),
+                                len(m_bucket),
+                            )
+            except Exception as e:
+                logger.error(f"Lỗi khi đọc trước file đáp án nghe: {e}")
+
+        if target_pdf_files and use_gemini and 'cached_pdf_bytes' in locals() and cached_pdf_bytes:
+            try:
+                parser = get_gemini_parser()
+                for p_bytes in cached_pdf_bytes:
+                    dynamic_opts = parser.extract_listening_booklet_text(p_bytes, jlpt_level=jlpt_level)
+                    if dynamic_opts:
+                        pre_booklet_opts_list.append(dynamic_opts)
+                        for (m_code, rn) in dynamic_opts.keys():
+                            max_allowed = max_count_by_code.get(m_code, 15) + 1
+                            if m_code and isinstance(rn, int) and 1 <= rn <= max_allowed and rn > expected_counts_by_mondai.get(m_code, 0):
+                                expected_counts_by_mondai[m_code] = rn
+            except Exception as e:
+                logger.warning(f"Lỗi khi đọc trước booklet text options từ PDF: {e}")
+
+        if expected_counts_by_mondai:
+            logger.info(f"📋 [LISTENING-HINT] Số câu dự kiến theo PDF/正答表 ({jlpt_level}): {expected_counts_by_mondai}")
 
         # 2. Trích xuất từ Audio ca nghe (nếu có)
         audio_questions: list[dict] = []
@@ -560,7 +629,11 @@ async def extract_section_endpoint(
 
             try:
                 processor = _get_audio_processor()
-                audio_questions = processor.process_listening_audio(saved_audio_path, jlpt_level=jlpt_level)
+                audio_questions = processor.process_listening_audio(
+                    saved_audio_path,
+                    jlpt_level=jlpt_level,
+                    expected_counts_by_mondai=expected_counts_by_mondai or None,
+                )
                 for aq in audio_questions:
                     aq["audio_url"] = section_audio_url
             except Exception as e:
@@ -789,31 +862,28 @@ async def extract_section_endpoint(
 
         # BƯỚC 1: Bóc tách 100% các lựa chọn in trên đề thi giấy (PDF Booklet) để đưa vào options
         # Làm trước để các câu thuần chữ (Mondai 1 Q2, Q7 và Mondai 2) có nội dung chữ, tránh bị gán nhầm tranh vẽ
-        if target_pdf_files and use_gemini and final_questions and 'cached_pdf_bytes' in locals() and cached_pdf_bytes:
+        if pre_booklet_opts_list and final_questions:
             try:
-                parser = get_gemini_parser()
-                for p_bytes in cached_pdf_bytes:
-                    dynamic_opts = parser.extract_listening_booklet_text(p_bytes, jlpt_level=jlpt_level)
-                    if dynamic_opts:
-                        m_counters: Dict[str, int] = {}
-                        for q in final_questions:
-                            m_code = q.get("mondai_code")
-                            m_counters[m_code] = m_counters.get(m_code, 0) + 1
-                            rel_idx = m_counters[m_code]
-                            raw_q = q.get("raw_question_number")
+                for dynamic_opts in pre_booklet_opts_list:
+                    m_counters: Dict[str, int] = {}
+                    for q in final_questions:
+                        m_code = q.get("mondai_code")
+                        m_counters[m_code] = m_counters.get(m_code, 0) + 1
+                        rel_idx = m_counters[m_code]
+                        raw_q = q.get("raw_question_number")
 
-                            # Thử cả (m_code, raw_q) và (m_code, rel_idx)
-                            texts = dynamic_opts.get((m_code, raw_q)) or dynamic_opts.get((m_code, rel_idx))
-                            if texts:
-                                if not q.get("options") or len(q["options"]) < len(texts):
-                                    q["options"] = [{"option_key": i+1, "option_text": t, "is_correct": False} for i, t in enumerate(texts)]
-                                else:
-                                    for i, t in enumerate(texts):
-                                        if i < len(q["options"]):
-                                            q["options"][i]["option_text"] = t
-                                logger.info(f"📖 [BOOKLET_FILL] Đã điền text options cho câu {q.get('question_number')} ({m_code} Q{raw_q or rel_idx}): {texts}")
+                        # Thử cả (m_code, raw_q) và (m_code, rel_idx)
+                        texts = dynamic_opts.get((m_code, raw_q)) or dynamic_opts.get((m_code, rel_idx))
+                        if texts:
+                            if not q.get("options") or len(q["options"]) < len(texts):
+                                q["options"] = [{"option_key": i+1, "option_text": t, "is_correct": False} for i, t in enumerate(texts)]
+                            else:
+                                for i, t in enumerate(texts):
+                                    if i < len(q["options"]):
+                                        q["options"][i]["option_text"] = t
+                            logger.info(f"📖 [BOOKLET_FILL] Đã điền text options cho câu {q.get('question_number')} ({m_code} Q{raw_q or rel_idx}): {texts}")
             except Exception as e:
-                logger.warning(f"Lỗi khi trích xuất booklet text options từ PDF: {e}")
+                logger.warning(f"Lỗi khi áp dụng booklet text options từ PDF: {e}")
 
         # BƯỚC 2: Tự động gán toàn bộ ảnh tranh vẽ (choices 2x2 & tranh tình huống single) từ crop_jlpt vào câu hỏi
         if listening_pdf_manifest and final_questions:
@@ -888,14 +958,18 @@ async def extract_section_endpoint(
                 if section_audio_url and not q.get("audio_url"):
                     q["audio_url"] = section_audio_url
 
-        # Khớp đáp án nếu có file đáp án chính thức
-        if answer_file:
+        # Khớp đáp án nếu có file đáp án chính thức (tái sử dụng bytes/kết quả đã đọc trước, không đọc stream 2 lần)
+        if pre_ans_data:
             try:
                 parser = get_gemini_parser()
-                ans_bytes = await answer_file.read()
-                if ans_bytes:
-                    ans_data = parser.parse_answer_sheet(ans_bytes, answer_file.filename or "", jlpt_level)
-                    final_questions = parser.apply_answer_sheet_to_questions(final_questions, ans_data, "LISTENING")
+                final_questions = parser.apply_answer_sheet_to_questions(final_questions, pre_ans_data, "LISTENING")
+            except Exception as e:
+                logger.error(f"Lỗi khi khớp file đáp án nghe: {e}")
+        elif pre_ans_bytes and use_gemini:
+            try:
+                parser = get_gemini_parser()
+                ans_data = parser.parse_answer_sheet(pre_ans_bytes, pre_ans_filename, jlpt_level)
+                final_questions = parser.apply_answer_sheet_to_questions(final_questions, ans_data, "LISTENING")
             except Exception as e:
                 logger.error(f"Lỗi khi nạp file đáp án nghe: {e}")
 
@@ -919,98 +993,160 @@ async def extract_section_endpoint(
             combined_passage = None
             pdf_manifest: list[dict] = []
 
+            # Đọc trước toàn bộ file PDF không rỗng để xác định chính xác is_partial_file
+            # và nhận diện sớm cấp độ JLPT trước khi chạy song song bảng đáp án.
+            valid_pdfs: list[tuple[str, bytes]] = []
             for p_file in target_pdf_files:
                 pdf_bytes = await p_file.read()
                 if not pdf_bytes:
                     continue
-                logger.info(f"📄 Đang xử lý file PDF: {p_file.filename} cho section {section_type}...")
+                valid_pdfs.append((p_file.filename or "", pdf_bytes))
 
-                # 1. Trích xuất tranh vẽ / hình ảnh lựa chọn (lưới 2x2) bằng OpenCV qua crop_jlpt
+            for p_filename, pdf_bytes in valid_pdfs:
+                det_lvl = parser.detect_jlpt_level(pdf_bytes, filename=p_filename)
+                if det_lvl:
+                    jlpt_level = det_lvl
+                    break
+
+            ans_bytes = b""
+            ans_filename = ""
+            if answer_file:
                 try:
-                    from .exam.crop_jlpt import extract_images_from_pdf
-                except ImportError:
-                    from exam.crop_jlpt import extract_images_from_pdf
+                    ans_bytes = await answer_file.read()
+                    ans_filename = answer_file.filename or ""
+                except Exception as e:
+                    logger.error(f"Lỗi khi đọc file đáp án chính thức: {e}")
 
-                # Tạo prefix_id an toàn theo tên file để tránh đè ảnh khi nạp nhiều file PDF (ví dụ N5_文法 và N5_読解)
-                clean_fname = re.sub(r'[^a-zA-Z0-9_]', '', p_file.filename.rsplit('.', 1)[0]) if p_file.filename else ''
-                c_prefix = clean_fname[:12] if clean_fname else None
-                c_manifest = []
+            is_multi_pdf = len(valid_pdfs) > 1
+            files_data_for_recovery: list[dict] = []
 
-                try:
-                    c_manifest = extract_images_from_pdf(
-                        pdf_input=pdf_bytes,
-                        output_dir=str(EXTRACTED_IMAGES_DIR),
-                        threshold=0,
-                        margin=0.005,
-                        prefix_id=c_prefix,
-                    )
-                    if c_manifest:
-                        pdf_manifest.extend(c_manifest)
-                        logger.info(f"🖼️ [CROP_JLPT] Đã bóc tách {len(c_manifest)} nhóm ảnh từ PDF {p_file.filename}")
-                except Exception as crop_err:
-                    logger.warning(f"Lỗi khi trích xuất tranh ảnh bằng crop_jlpt: {crop_err}")
-
-                result = parser.parse_pdf_for_section(
-                    pdf_bytes=pdf_bytes,
-                    section_type=section_type,
-                    jlpt_level=jlpt_level,
-                    extracted_images_dir=str(EXTRACTED_IMAGES_DIR),
-                    filename=p_file.filename,
+            # Chạy parse bảng đáp án (nếu có) SONG SONG với quá trình parse các file PDF đề thi
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ans_executor:
+                ans_future = (
+                    ans_executor.submit(parser.parse_answer_sheet, ans_bytes, ans_filename, jlpt_level)
+                    if (ans_bytes and valid_pdfs)
+                    else None
                 )
-                if result.get("detected_jlpt_level"):
-                    jlpt_level = result["detected_jlpt_level"]
-                file_qs = result.get("questions", [])
-                if c_manifest and file_qs:
+
+                for p_filename, pdf_bytes in valid_pdfs:
+                    logger.info(f"📄 Đang xử lý file PDF: {p_filename} cho section {section_type}...")
+
+                    # 1. Trích xuất tranh vẽ / hình ảnh lựa chọn (lưới 2x2) bằng OpenCV qua crop_jlpt
                     try:
-                        from .exam.crop_jlpt import apply_manifest_to_questions
+                        from .exam.crop_jlpt import extract_images_from_pdf
                     except ImportError:
-                        from exam.crop_jlpt import apply_manifest_to_questions
-                    file_qs = apply_manifest_to_questions(
-                        questions=file_qs,
-                        manifest=c_manifest,
-                        base_image_url=image_base_url(),
+                        from exam.crop_jlpt import extract_images_from_pdf
+
+                    # Tạo prefix_id an toàn theo tên file để tránh đè ảnh khi nạp nhiều file PDF (ví dụ N5_文法 và N5_読解)
+                    clean_fname = re.sub(r'[^a-zA-Z0-9_]', '', p_filename.rsplit('.', 1)[0]) if p_filename else ''
+                    c_prefix = clean_fname[:12] if clean_fname else None
+                    c_manifest = []
+
+                    try:
+                        c_manifest = extract_images_from_pdf(
+                            pdf_input=pdf_bytes,
+                            output_dir=str(EXTRACTED_IMAGES_DIR),
+                            threshold=0,
+                            margin=0.005,
+                            prefix_id=c_prefix,
+                        )
+                        if c_manifest:
+                            pdf_manifest.extend(c_manifest)
+                            logger.info(f"🖼️ [CROP_JLPT] Đã bóc tách {len(c_manifest)} nhóm ảnh từ PDF {p_filename}")
+                    except Exception as crop_err:
+                        logger.warning(f"Lỗi khi trích xuất tranh ảnh bằng crop_jlpt: {crop_err}")
+
+                    result = parser.parse_pdf_for_section(
+                        pdf_bytes=pdf_bytes,
+                        section_type=section_type,
                         jlpt_level=jlpt_level,
+                        extracted_images_dir=str(EXTRACTED_IMAGES_DIR),
+                        filename=p_filename,
+                        is_partial_file=is_multi_pdf,
                     )
-                    logger.info(f"🎨 [CROP_JLPT] Đã tự động gán ảnh đáp án vào câu hỏi cho file {p_file.filename}!")
+                    if result.get("detected_jlpt_level"):
+                        jlpt_level = result["detected_jlpt_level"]
+                    file_qs = result.get("questions", [])
+                    if c_manifest and file_qs:
+                        try:
+                            from .exam.crop_jlpt import apply_manifest_to_questions
+                        except ImportError:
+                            from exam.crop_jlpt import apply_manifest_to_questions
+                        file_qs = apply_manifest_to_questions(
+                            questions=file_qs,
+                            manifest=c_manifest,
+                            base_image_url=image_base_url(),
+                            jlpt_level=jlpt_level,
+                        )
+                        logger.info(f"🎨 [CROP_JLPT] Đã tự động gán ảnh đáp án vào câu hỏi cho file {p_filename}!")
 
-                if file_qs:
-                    combined_questions.extend(file_qs)
-                if result.get("passage") and not combined_passage:
-                    combined_passage = result["passage"]
+                    if file_qs:
+                        combined_questions.extend(file_qs)
+                    if result.get("passage") and not combined_passage:
+                        combined_passage = result["passage"]
 
-                if result.get("audit"):
-                    audit_result = result["audit"]
+                    if result.get("audit"):
+                        audit_result = result["audit"]
 
-            # Khử trùng lặp và sắp xếp lại câu hỏi theo đúng chuẩn Mondai của JLPT
-            combined_questions = parser.deduplicate_and_sort_questions(
-                combined_questions, jlpt_level=jlpt_level, section_type=section_type
-            )
+                    if is_multi_pdf:
+                        files_data_for_recovery.append({
+                            "pdf_bytes": pdf_bytes,
+                            "filename": p_filename,
+                            "questions": file_qs,
+                        })
 
-            # Rà soát cấu trúc tổng thể sau khi hợp nhất tất cả các file
-            from .exam.jlpt_rules import audit_exam_section
-            overall_audit = audit_exam_section(
-                combined_questions,
-                jlpt_level=jlpt_level,
-                section_type=section_type,
-            )
+                # Khử trùng lặp và sắp xếp lại câu hỏi theo đúng chuẩn Mondai của JLPT
+                # (đã bao gồm _inherit_passages_cross_questions bên trong deduplicate_and_sort_questions)
+                combined_questions = parser.deduplicate_and_sort_questions(
+                    combined_questions, jlpt_level=jlpt_level, section_type=section_type
+                )
+
+                # Rà soát cấu trúc tổng thể sau khi hợp nhất tất cả các file
+                from .exam.jlpt_rules import audit_exam_section
+                overall_audit = audit_exam_section(
+                    combined_questions,
+                    jlpt_level=jlpt_level,
+                    section_type=section_type,
+                )
+
+                # Cứu trợ hậu-gộp nếu nạp nhiều file tách lẻ mà sau khi hợp nhất vẫn thiếu Mondai
+                # hoặc bị khuyết câu ở ranh giới giữa các file (N5-N1)
+                if is_multi_pdf and (overall_audit.get("missing_mondais") or overall_audit.get("missing_question_ranges")):
+                    post_recovered = parser.recover_missing_mondais_across_files(
+                        combined_questions=combined_questions,
+                        missing_mondais=overall_audit.get("missing_mondais") or [],
+                        files_data=files_data_for_recovery,
+                        jlpt_level=jlpt_level,
+                        section_type=section_type,
+                        missing_question_ranges=overall_audit.get("missing_question_ranges"),
+                    )
+                    if post_recovered:
+                        combined_questions.extend(post_recovered)
+                        combined_questions = parser.deduplicate_and_sort_questions(
+                            combined_questions, jlpt_level=jlpt_level, section_type=section_type
+                        )
+                        overall_audit = audit_exam_section(
+                            combined_questions,
+                            jlpt_level=jlpt_level,
+                            section_type=section_type,
+                        )
+
+                # Thu kết quả bảng đáp án chính thức (正答表) đã chạy song song
+                if ans_future is not None:
+                    try:
+                        ans_data = ans_future.result()
+                        if ans_data:
+                            combined_questions = parser.apply_answer_sheet_to_questions(
+                                combined_questions, ans_data, section_type
+                            )
+                    except Exception as e:
+                        logger.error(f"Lỗi khi nạp file đáp án chính thức: {e}")
 
             d_min_map = {
                 "VOCABULARY": 25 if jlpt_level in ["N5", "N4"] else 30,
                 "GRAMMAR_READING": 50 if jlpt_level == "N5" else (55 if jlpt_level == "N4" else 70),
                 "KNOWLEDGE_READING": 110 if jlpt_level == "N1" else 105,
             }
-
-            # Khớp đáp án từ file bảng đáp án chính thức (正答表) nếu được cung cấp
-            if answer_file:
-                try:
-                    ans_bytes = await answer_file.read()
-                    if ans_bytes:
-                        ans_data = parser.parse_answer_sheet(ans_bytes, answer_file.filename or "", jlpt_level)
-                        combined_questions = parser.apply_answer_sheet_to_questions(
-                            combined_questions, ans_data, section_type
-                        )
-                except Exception as e:
-                    logger.error(f"Lỗi khi nạp file đáp án chính thức: {e}")
 
             title_map = {
                 "VOCABULARY": f"Phần thi Kiến thức ngôn ngữ (Từ vựng) ({jlpt_level})",
@@ -1027,7 +1163,7 @@ async def extract_section_endpoint(
                 "questions": combined_questions,
                 "ai_powered": True,
                 "total_extracted": len(combined_questions),
-                "total_files_processed": len(target_pdf_files),
+                "total_files_processed": len(valid_pdfs),
                 "audit": overall_audit,
                 "detected_jlpt_level": jlpt_level,
             }
