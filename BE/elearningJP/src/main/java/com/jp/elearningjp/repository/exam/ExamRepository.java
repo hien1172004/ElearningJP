@@ -19,6 +19,8 @@ public interface ExamRepository extends JpaRepository<Exam, Long> {
 
     Page<Exam> findByPublishedTrueAndDeletedFalse(Pageable pageable);
 
+    Page<Exam> findByCourseIsNullAndPublishedTrueAndDeletedFalse(Pageable pageable);
+
     Page<Exam> findByDeletedFalse(Pageable pageable);
 
     Page<Exam> findByJlptLevelAndDeletedFalse(JlptLevel jlptLevel, Pageable pageable);
@@ -29,7 +31,14 @@ public interface ExamRepository extends JpaRepository<Exam, Long> {
 
     Page<Exam> findByJlptLevelAndPublishedTrueAndDeletedFalse(JlptLevel jlptLevel, Pageable pageable);
 
+    Page<Exam> findByJlptLevelAndCourseIsNullAndPublishedTrueAndDeletedFalse(JlptLevel jlptLevel, Pageable pageable);
+
+    Page<Exam> findByExamTypeAndCourseIsNullAndPublishedTrueAndDeletedFalse(ExamType examType, Pageable pageable);
+
     Page<Exam> findByJlptLevelAndExamTypeAndPublishedTrueAndDeletedFalse(
+            JlptLevel jlptLevel, ExamType examType, Pageable pageable);
+
+    Page<Exam> findByJlptLevelAndExamTypeAndCourseIsNullAndPublishedTrueAndDeletedFalse(
             JlptLevel jlptLevel, ExamType examType, Pageable pageable);
 
     java.util.List<Exam> findByCourseIdAndDeletedFalse(Long courseId);
