@@ -212,6 +212,7 @@ class AudioProcessor:
         self,
         audio_file_path: str,
         jlpt_level: str = "N3",
+        expected_counts_by_mondai: Optional[Dict[str, int]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Phân tích file audio nghe JLPT và trả về danh sách câu hỏi với mốc thời gian chuẩn xác 100%:
@@ -261,7 +262,11 @@ class AudioProcessor:
         # Nếu có cả Whisper State Machine và Gemini: Ghép mốc thời gian chuẩn xác của Whisper vào câu hỏi của Gemini
         if whisper_questions and gemini_questions:
             logger.info("🔗 Đồng bộ hóa: Áp dụng mốc thời gian chuẩn từ Whisper State Machine vào dữ liệu Gemini...")
-            aligned = self._align_gemini_with_vad_timestamps(gemini_questions, whisper_questions)
+            aligned = self._align_gemini_with_vad_timestamps(
+                gemini_questions,
+                whisper_questions,
+                expected_counts_by_mondai=expected_counts_by_mondai,
+            )
             if self._gemini_available:
                 unrefined = [
                     q for q in aligned
@@ -290,6 +295,7 @@ class AudioProcessor:
             mondai_q_num = 1
             for q in whisper_questions:
                 q.pop("_seg_bounds", None)
+                q.pop("_seg_texts", None)
                 m_code = q.get("mondai_code", "")
                 if current_mondai is None or current_mondai != m_code:
                     current_mondai = m_code
@@ -923,6 +929,7 @@ class AudioProcessor:
                 "needs_review": needs_review,
                 "inferred": cue.get("inferred", False),
                 "_seg_bounds": list(cue.get("segment_bounds") or []),
+                "_seg_texts": list(cue.get("segment_texts") or []),
             })
 
         return results
@@ -990,6 +997,7 @@ class AudioProcessor:
         self,
         gemini_questions: List[Dict[str, Any]],
         vad_questions: List[Dict[str, Any]],
+        expected_counts_by_mondai: Optional[Dict[str, int]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Đồng bộ mốc thời gian VAD (chính xác từng giây) vào danh sách câu hỏi Gemini.
@@ -1037,6 +1045,7 @@ class AudioProcessor:
                 for vq in v_list:
                     vq_copy = dict(vq)
                     vq_copy.pop("_seg_bounds", None)
+                    vq_copy.pop("_seg_texts", None)
                     vq_copy["needs_review"] = True
                     aligned_results.append(vq_copy)
                 continue
@@ -1094,6 +1103,8 @@ class AudioProcessor:
                         res_q["audio_end_time"] = vq["audio_end_time"]
                         if vq.get("_seg_bounds"):
                             res_q["_seg_bounds"] = vq["_seg_bounds"]
+                        if vq.get("_seg_texts"):
+                            res_q["_seg_texts"] = vq["_seg_texts"]
                         if vq.get("needs_review"):
                             res_q["needs_review"] = True
                         if vq.get("inferred"):
@@ -1110,6 +1121,7 @@ class AudioProcessor:
 
                 # Chỉ xét các câu Gemini thừa ở ĐUÔI (sau max_used) để tách câu cuối VAD nếu bị nuốt,
                 # tuyệt đối không kéo câu chưa khớp ở đầu/giữa (như câu ví dụ '例') gắn vào đuôi thành câu thừa!
+                exp_cnt = (expected_counts_by_mondai or {}).get(m_code)
                 max_used = max(used_g, default=-1)
                 remaining_g = [g_list[gi] for gi in range(max_used + 1, len(g_list))]
                 if remaining_g and mondai_aligned:
@@ -1117,6 +1129,12 @@ class AudioProcessor:
                         prev_q = mondai_aligned[-1]
                         if prev_q.get("audio_start_time") is None or prev_q.get("audio_end_time") is None:
                             continue
+                        try:
+                            prev_raw_for_rem = int(prev_q.get("raw_question_number") or 0)
+                        except (ValueError, TypeError):
+                            prev_raw_for_rem = 0
+                        if exp_cnt and prev_raw_for_rem >= exp_cnt:
+                            break
                         p_st = float(prev_q["audio_start_time"])
                         p_et = float(prev_q["audio_end_time"])
                         p_dur = p_et - p_st
@@ -1151,6 +1169,10 @@ class AudioProcessor:
                             if best_bi > 0:
                                 new_q["_seg_bounds"] = bounds[best_bi:]
                                 prev_q["_seg_bounds"] = bounds[:best_bi]
+                                seg_texts = prev_q.get("_seg_texts") or []
+                                if len(seg_texts) == len(bounds):
+                                    new_q["_seg_texts"] = seg_texts[best_bi:]
+                                    prev_q["_seg_texts"] = seg_texts[:best_bi]
                         else:
                             mid_t = round(p_st + p_dur * 0.5, 2)
                             prev_q["audio_end_time"] = round(mid_t - 0.6, 2)
@@ -1158,8 +1180,142 @@ class AudioProcessor:
                             new_q["audio_end_time"] = round(p_et, 2)
                         mondai_aligned.append(new_q)
 
+                # Lớp bảo vệ bổ sung (N5-N1): Nếu PDF/正答表 cho biết Mondai này có expected_count câu
+                # nhưng cả Whisper lẫn Gemini đều bị thiếu ở đuôi (khiến đoạn cuối kéo dài bất thường, nuốt 2 câu),
+                # tự động tách tại khoảng lặng nội bộ lớn nhất và đặt transcript Gemini về đúng nửa khớp audio.
+                exp_cnt = (expected_counts_by_mondai or {}).get(m_code)
+                while exp_cnt and len(mondai_aligned) < exp_cnt and mondai_aligned:
+                    prev_q = mondai_aligned[-1]
+                    if prev_q.get("audio_start_time") is None or prev_q.get("audio_end_time") is None:
+                        break
+                    # Nếu câu cuối đã có số thứ tự >= exp_cnt (tức câu bị thiếu nằm ở giữa Mondai chứ không phải ở đuôi),
+                    # không tách câu cuối để tránh sinh số câu vượt quá exp_cnt.
+                    try:
+                        prev_raw_num = int(prev_q.get("raw_question_number") or 0)
+                    except (ValueError, TypeError):
+                        prev_raw_num = 0
+                    if prev_raw_num >= exp_cnt:
+                        break
+
+                    p_st = float(prev_q["audio_start_time"])
+                    p_et = float(prev_q["audio_end_time"])
+                    p_dur = p_et - p_st
+                    other_durs = [
+                        float(q["audio_end_time"]) - float(q["audio_start_time"])
+                        for q in mondai_aligned[:-1]
+                        if q.get("audio_start_time") is not None and q.get("audio_end_time") is not None
+                    ]
+                    default_med = 28.0 if m_code == "QUICK_RESPONSE" else (38.0 if m_code == "UTTERANCE_EXPRESSIONS" else 60.0)
+                    ref_med = statistics.median(other_durs) if other_durs else default_med
+                    if m_code == "QUICK_RESPONSE":
+                        floor_dur = 45.0
+                    elif m_code == "UTTERANCE_EXPRESSIONS":
+                        floor_dur = 75.0
+                    elif m_code == "INTEGRATED_LISTENING":
+                        floor_dur = 180.0
+                    else:
+                        floor_dur = 105.0
+                    if p_dur <= max(ref_med * 1.55, floor_dur):
+                        break
+
+                    bounds = prev_q.get("_seg_bounds") or []
+                    seg_texts = prev_q.get("_seg_texts") or []
+                    win_lo = p_st + p_dur * 0.30
+                    win_hi = p_st + p_dur * 0.75
+                    best_gap = -1.0
+                    best_split_t = None
+                    best_bi = -1
+                    for bi in range(1, len(bounds)):
+                        g_len = float(bounds[bi][0]) - float(bounds[bi - 1][1])
+                        if win_lo <= float(bounds[bi][0]) <= win_hi and g_len > best_gap:
+                            best_gap = g_len
+                            best_split_t = float(bounds[bi][0])
+                            best_bi = bi
+
+                    # Nếu không tìm thấy khoảng lặng >= 1.5s trong [30%, 75%], chọn ranh giới segment gần (p_st + ref_med)
+                    # hoặc chia đôi theo tỷ lệ nếu segment quá thưa (đoạn đã dài > 1.55x median và PDF/正答表 xác nhận thiếu câu).
+                    used_gap_split = best_split_t is not None and best_gap >= 1.5
+                    if not used_gap_split:
+                        target_t = p_st + min(ref_med, p_dur * 0.5)
+                        closest_dist = float("inf")
+                        for bi in range(1, len(bounds)):
+                            st_b = float(bounds[bi][0])
+                            if win_lo <= st_b <= win_hi:
+                                dist = abs(st_b - target_t)
+                                if dist < closest_dist:
+                                    closest_dist = dist
+                                    best_split_t = st_b
+                                    best_bi = bi
+                        if best_split_t is None:
+                            best_split_t = round(p_st + p_dur * 0.5, 2)
+                            best_bi = next(
+                                (bi for bi, b in enumerate(bounds) if float(b[0]) >= best_split_t),
+                                -1,
+                            )
+
+                    next_raw_num = (prev_raw_num if prev_raw_num > 0 else len(mondai_aligned)) + 1
+                    has_seg_split = best_bi > 0 and len(seg_texts) == len(bounds)
+                    first_txt = " ".join(seg_texts[:best_bi]).strip() if has_seg_split else ""
+                    second_txt = " ".join(seg_texts[best_bi:]).strip() if has_seg_split else ""
+                    num_opts = 3 if m_code in ("UTTERANCE_EXPRESSIONS", "QUICK_RESPONSE") else 4
+                    blank_opts = [
+                        {"option_key": k, "option_text": f"選択肢 {k}", "is_correct": False}
+                        for k in range(1, num_opts + 1)
+                    ]
+
+                    tail_start = round(max(p_st + 5.0, best_split_t - (1.2 if used_gap_split else 0.0)), 2)
+                    prev_end = round(max(p_st + 5.0, best_split_t - (1.8 if used_gap_split else 0.6)), 2)
+                    tail_q: Dict[str, Any] = {
+                        "question_number": len(mondai_aligned) + 1,
+                        "raw_question_number": next_raw_num,
+                        "mondai_code": m_code,
+                        "question_text": f"Câu hỏi nghe số {next_raw_num}",
+                        "audio_start_time": tail_start,
+                        "audio_end_time": round(p_et, 2),
+                        "transcript_jp": second_txt,
+                        "explanation_vi": "Nghe đoạn hội thoại và chọn đáp án chính xác.",
+                        "options": blank_opts,
+                        "needs_review": True,
+                        "inferred": True,
+                        "_seg_bounds": bounds[best_bi:] if best_bi > 0 else [],
+                        "_seg_texts": seg_texts[best_bi:] if has_seg_split else [],
+                    }
+                    prev_q["audio_end_time"] = prev_end
+                    if best_bi > 0:
+                        prev_q["_seg_bounds"] = bounds[:best_bi]
+                    if has_seg_split:
+                        prev_q["_seg_texts"] = seg_texts[:best_bi]
+
+                    # Kiểm tra xem transcript Gemini đang gắn trên prev_q thực chất khớp nửa sau (tail_q) hay nửa đầu (prev_q)
+                    prev_is_gemini = not str(prev_q.get("question_text", "")).strip().startswith("Câu hỏi nghe số ")
+                    if prev_is_gemini and first_txt and second_txt:
+                        prev_g_txt = f"{prev_q.get('question_text', '')} {prev_q.get('transcript_jp', '')}"
+                        sim_first = self._transcript_similarity(prev_g_txt, first_txt)
+                        sim_second = self._transcript_similarity(prev_g_txt, second_txt)
+                        if sim_second >= 0.35 and sim_second > sim_first + 0.15:
+                            tail_q["question_text"] = prev_q.get("question_text", tail_q["question_text"])
+                            tail_q["transcript_jp"] = prev_q.get("transcript_jp", second_txt)
+                            tail_q["explanation_vi"] = prev_q.get("explanation_vi", tail_q["explanation_vi"])
+                            if prev_q.get("options"):
+                                tail_q["options"] = prev_q["options"]
+                            prev_q["question_text"] = f"Câu hỏi nghe số {prev_q.get('raw_question_number') or len(mondai_aligned)}"
+                            prev_q["transcript_jp"] = first_txt
+                            prev_q["explanation_vi"] = "Nghe đoạn hội thoại và chọn đáp án chính xác."
+                            prev_q["options"] = [
+                                {"option_key": k, "option_text": f"選択肢 {k}", "is_correct": False}
+                                for k in range(1, num_opts + 1)
+                            ]
+
+                    prev_q["needs_review"] = True
+                    mondai_aligned.append(tail_q)
+                    logger.info(
+                        f"✂️ [TAIL-SPLIT-EXPECTED] Tách câu cuối bị gộp của {m_code} tại {best_split_t:.2f}s "
+                        f"(gap={best_gap:.2f}s, {len(mondai_aligned)}/{exp_cnt} câu)"
+                    )
+
                 for mq in mondai_aligned:
                     mq.pop("_seg_bounds", None)
+                    mq.pop("_seg_texts", None)
                     st_val = mq.get("audio_start_time")
                     et_val = mq.get("audio_end_time")
                     if st_val is not None and et_val is not None:

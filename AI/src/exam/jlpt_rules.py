@@ -473,6 +473,10 @@ def infer_mondai_from_spec(
         # và không ghi đè SYNONYMS hợp lệ ở N4..N1 khi câu đồng nghĩa dùng 4 từ ngắn).
         if all_short_word_opts and current_mondai_code != "SYNONYMS":
             has_kanji_opt = any(re.search(r'[\u4e00-\u9faf]', t) for t in opt_texts)
+            all_hiragana_opts = all(
+                bool(re.match(r'^[\u3040-\u309f\s・~～ー-]+$', t))
+                for t in opt_texts
+            )
             all_kana_opts = all(
                 bool(re.match(r'^[\u3040-\u309f\u30a0-\u30ff\s・~～ー-]+$', t))
                 for t in opt_texts
@@ -492,6 +496,21 @@ def infer_mondai_from_spec(
             target_all_kana = bool(
                 target_word and re.match(r'^[\u3040-\u309f\u30a0-\u30ff0-9０-９\s・~～ー-]+$', target_word)
             )
+
+            # Trong JLPT N5-N1, ORTHOGRAPHY (表記) luôn hỏi cách viết Kanji hoặc Katakana — KHÔNG BAO GIỜ có 4 đáp án thuần Hiragana.
+            # Nếu cả 4 đáp án ngắn đều thuần Hiragana mà câu bị gán nhầm ORTHOGRAPHY (vd câu cuối trang M1 trước trang M2),
+            # tự động khôi phục về KANJI_READING (không ghi đè SYNONYMS hoặc câu chưa có nhãn không chứa Kanji).
+            if (
+                all_hiragana_opts
+                and not has_kanji_opt
+                and not all_katakana_opts
+                and (
+                    current_mondai_code in ("ORTHOGRAPHY", "KANJI_READING")
+                    or (current_mondai_code in (None, "") and target_has_kanji)
+                )
+                and "KANJI_READING" in valid_codes
+            ):
+                return "KANJI_READING"
 
             # Bài chọn chữ Katakana (ORTHOGRAPHY): 4 phương án toàn Katakana và từ gạch chân KHÔNG chứa chữ Hán
             if all_katakana_opts and not target_has_kanji and "ORTHOGRAPHY" in valid_codes:
