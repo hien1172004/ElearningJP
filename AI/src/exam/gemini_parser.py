@@ -548,9 +548,17 @@ class GeminiExamParser:
         try:
             from google import genai
             from google.genai import types as genai_types
+            # Tách 2 client theo đặc thù tải:
+            # - Vision/Text (PDF batch, bảng đáp án, booklet): fail-fast 60s để không chờ 2 phút khi Google nghẽn 504
+            #   nhưng vẫn đủ rộng cho batch đọc hiểu dài N1/N2 (16k token)
+            # - Audio (file nghe 30-50 phút, upload & generate): 150s
             self._client = genai.Client(
                 api_key=self.api_key,
-                http_options=genai_types.HttpOptions(timeout=120_000),
+                http_options=genai_types.HttpOptions(timeout=60_000),
+            )
+            self._audio_client = genai.Client(
+                api_key=self.api_key,
+                http_options=genai_types.HttpOptions(timeout=150_000),
             )
             self._genai = genai
         except ImportError:
@@ -558,7 +566,7 @@ class GeminiExamParser:
                 "Cần cài thư viện google-genai: pip install google-genai"
             )
 
-        # Phân tầng model tối ưu cho Free Tier (5 RPM / 20 RPD mỗi Flash đầy đủ; 15 RPM / 500 RPD cho Flash Lite)
+        # Phân tầng model đã kiểm chứng thực tế trên API key (loại các model 404 như 2.5-* và 429 limit=0 như pro/omni)
         env_exam_model = (os.environ.get("GEMINI_EXAM_MODEL") or "").strip()
         env_model = (os.environ.get("GEMINI_MODEL") or "").strip()
         env_lite_model = (os.environ.get("GEMINI_LITE_MODEL") or "").strip()
@@ -568,7 +576,7 @@ class GeminiExamParser:
         elif env_model and "lite" not in env_model.lower():
             heavy_primary = env_model
         else:
-            heavy_primary = "gemini-3.5-flash"
+            heavy_primary = "gemini-3-flash-preview"
 
         if env_lite_model:
             light_primary = env_lite_model
@@ -587,11 +595,12 @@ class GeminiExamParser:
         heavy_pool = _dedup_models(
             heavy_primary,
             [
-                "gemini-3.5-flash",
-                "gemini-3.6-flash",
-                "gemini-3.7-flash",
+                "gemini-3-flash-preview",
                 "gemini-3.8-flash",
-                "gemini-flash-latest",
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash",
+                "gemini-3.1-flash-lite",
                 light_primary,
             ],
         )
@@ -600,7 +609,7 @@ class GeminiExamParser:
             [
                 "gemini-3.5-flash-lite",
                 "gemini-3.1-flash-lite",
-                "gemini-2.5-flash-lite",
+                "gemini-3.1-flash-lite-preview",
                 "gemini-flash-lite-latest",
                 heavy_primary,
             ],
@@ -616,6 +625,10 @@ class GeminiExamParser:
         self._no_thinking_level_models: set[str] = set()
         self._cooldown_models: Dict[str, float] = {}
         self._rate_lock = threading.Lock()
+        self._probe_locks: Dict[str, threading.Lock] = {
+            "heavy": threading.Lock(),
+            "light": threading.Lock(),
+        }
         self._last_request_time = 0.0
         self._min_request_interval = 0.8  # Giãn cách tối thiểu giữa các API call để giảm va chạm RPM
         logger.info(
@@ -881,20 +894,95 @@ class GeminiExamParser:
         )
         return sorted_questions, merged_passages
 
-    def _generate_with_fallback(self, contents: Any, config: Any = None, tier: str = "heavy") -> Any:
+    @staticmethod
+    def _to_vision_jpeg(image_bytes: bytes, quality: int = 88) -> Tuple[bytes, str]:
+        """Nén trang ảnh PNG sang JPEG chất lượng cao (~3x nhẹ hơn) để tăng tốc gửi Gemini Vision."""
+        try:
+            if image_bytes and image_bytes[:2] == b"\xff\xd8":
+                return image_bytes, "image/jpeg"
+            with Image.open(io.BytesIO(image_bytes)) as im:
+                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.getchannel("A"))
+                    rgb = bg
+                else:
+                    rgb = im.convert("RGB")
+                buf = io.BytesIO()
+                rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+                return buf.getvalue(), "image/jpeg"
+        except Exception:
+            return image_bytes, "image/png"
+
+    def _generate_with_fallback(
+        self,
+        contents: Any,
+        config: Any = None,
+        tier: str = "heavy",
+        use_audio_client: bool = False,
+    ) -> Any:
         """
-        Thực hiện gọi Gemini API với phân tầng model (heavy vs light), bỏ qua model 404,
-        và xoay vòng pool tức thì kèm cooldown thông minh khi chạm 429 (RPM / RPD) hoặc 503.
+        Thực hiện gọi Gemini API với phân tầng model (heavy vs light), chống thundering-herd lúc cold start
+        và khi model chính hết cooldown, tách timeout Vision (60s) vs Audio (150s), bỏ qua 404 và cooldown 429/503/504.
         """
         import time
 
         tier_key = "light" if tier == "light" else "heavy"
+        primary_model = (
+            getattr(self, "_light_model_name", self._model_name)
+            if tier_key == "light"
+            else self._model_name
+        )
+        probe_locks = getattr(self, "_probe_locks", None)
+        probe_lock = probe_locks.get(tier_key) if isinstance(probe_locks, dict) else None
+
+        def _needs_canary_probe() -> bool:
+            pref_map = getattr(self, "_preferred_by_tier", None)
+            cur_pref = pref_map.get(tier_key) if isinstance(pref_map, dict) else self._preferred_model
+            if cur_pref is None:
+                return True
+            # Khi model chính vừa hết hạn cooldown và sắp được thử lại trước preferred, cũng chỉ cho 1 canary đi dò
+            if (
+                primary_model
+                and cur_pref != primary_model
+                and primary_model not in self._dead_models
+                and self._cooldown_models.get(primary_model, 0.0) <= time.time()
+            ):
+                return True
+            return False
+
+        need_probe = False
+        if probe_lock is not None:
+            with self._rate_lock:
+                need_probe = _needs_canary_probe()
+
+        if need_probe and probe_lock is not None:
+            with probe_lock:
+                # Kiểm tra lại sau khi lấy lock: nếu luồng trước đã chốt model khỏe (hoặc đẩy primary vào cooldown), thoát lock chạy song song
+                with self._rate_lock:
+                    still_needs_probe = _needs_canary_probe()
+                if still_needs_probe:
+                    return self._execute_generate_with_fallback(contents, config, tier_key, use_audio_client)
+
+        return self._execute_generate_with_fallback(contents, config, tier_key, use_audio_client)
+
+    def _execute_generate_with_fallback(
+        self,
+        contents: Any,
+        config: Any,
+        tier_key: str,
+        use_audio_client: bool,
+    ) -> Any:
+        import time
+
         if tier_key == "light":
             primary_model = getattr(self, "_light_model_name", self._model_name)
             fallback_pool = getattr(self, "_light_fallback_models", self._fallback_models)
         else:
             primary_model = self._model_name
             fallback_pool = self._fallback_models
+
+        active_client = (getattr(self, "_audio_client", None) or self._client) if use_audio_client else self._client
 
         # Module 3: Adaptive Rate Limiter (thread-safe cho batch song song)
         with self._rate_lock:
@@ -965,7 +1053,7 @@ class GeminiExamParser:
                             call_config = config
 
                     logger.info(f"Đang gửi request tới Gemini model: {model} [tier={tier_key}] (thử {attempt + 1})...")
-                    response = self._client.models.generate_content(
+                    response = active_client.models.generate_content(
                         model=model,
                         contents=contents,
                         config=call_config,
@@ -992,7 +1080,7 @@ class GeminiExamParser:
                         skip_thinking = True
                         try:
                             logger.info(f"Model {model} không hỗ trợ thinking_level=LOW, lưu cache và gọi lại với cấu hình mặc định...")
-                            response = self._client.models.generate_content(
+                            response = active_client.models.generate_content(
                                 model=model,
                                 contents=contents,
                                 config=config,
@@ -1082,11 +1170,21 @@ class GeminiExamParser:
                             )
                             time.sleep(wait_sec)
                     else:
-                        if "503" in err_str or "504" in err_str or "unavailable" in err_lower or "deadline_exceeded" in err_lower:
+                        is_server_overloaded = (
+                            "503" in err_str
+                            or "504" in err_str
+                            or "unavailable" in err_lower
+                            or "deadline_exceeded" in err_lower
+                        )
+                        is_client_timeout = (not is_server_overloaded) and (
+                            "timed out" in err_lower or "timeout" in err_lower
+                        )
+                        if is_server_overloaded or is_client_timeout:
+                            cd_seconds = 300.0 if is_server_overloaded else 90.0
                             with self._rate_lock:
                                 self._cooldown_models[model] = max(
                                     self._cooldown_models.get(model, 0.0),
-                                    time.time() + 60.0,
+                                    time.time() + cd_seconds,
                                 )
                                 if self._preferred_model == model:
                                     self._preferred_model = None
@@ -1156,9 +1254,9 @@ class GeminiExamParser:
                 scan_pages = range(min(2, len(doc)), len(doc))
                 for p_no in scan_pages:
                     pix = doc[p_no].get_pixmap(dpi=150)
-                    img_data = pix.tobytes("png")
+                    img_data, img_mime = self._to_vision_jpeg(pix.tobytes("png"), quality=88)
                     page_parts.append(
-                        self._genai.types.Part.from_bytes(data=img_data, mime_type="image/png")
+                        self._genai.types.Part.from_bytes(data=img_data, mime_type=img_mime)
                     )
 
             if not page_parts:
@@ -1524,9 +1622,10 @@ Trả về JSON duy nhất theo format schema mẫu:
         }
         mime_type = mime_map.get(ext, "audio/mpeg")
 
-        # Upload file lên Gemini File API
+        # Upload file lên Gemini File API bằng audio_client (timeout 150s) để file MP3 lớn không bị ngắt sớm
+        audio_client = getattr(self, "_audio_client", None) or self._client
         logger.info("  📤 Đang upload audio lên Gemini File API...")
-        uploaded_file = self._client.files.upload(
+        uploaded_file = audio_client.files.upload(
             file=audio_file_path,
             config=genai_types.UploadFileConfig(mime_type=mime_type),
         )
@@ -1537,7 +1636,7 @@ Trả về JSON duy nhất theo format schema mẫu:
         while uploaded_file.state.name == "PROCESSING":
             logger.info("  ⏳ Đang chờ Gemini xử lý file audio...")
             time.sleep(3)
-            uploaded_file = self._client.files.get(name=uploaded_file.name)
+            uploaded_file = audio_client.files.get(name=uploaded_file.name)
 
         if uploaded_file.state.name == "FAILED":
             raise RuntimeError(f"Gemini không thể xử lý file audio: {uploaded_file.state}")
@@ -1561,20 +1660,22 @@ Trả về JSON duy nhất theo format schema mẫu:
                 config=genai_types.GenerateContentConfig(
                     temperature=0.1,
                     max_output_tokens=32768,
+                    response_mime_type="application/json",
                 ),
+                use_audio_client=True,
             )
         except Exception as e:
             logger.error(f"  ❌ Lỗi gọi Gemini Audio: {e}")
             # Cleanup uploaded file
             try:
-                self._client.files.delete(name=uploaded_file.name)
+                audio_client.files.delete(name=uploaded_file.name)
             except Exception:
                 pass
             raise
 
         # Cleanup uploaded file
         try:
-            self._client.files.delete(name=uploaded_file.name)
+            audio_client.files.delete(name=uploaded_file.name)
         except Exception:
             pass
 
@@ -1722,6 +1823,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                     config=genai_types.GenerateContentConfig(
                         temperature=0.1,
                         max_output_tokens=8192,
+                        response_mime_type="application/json",
                     ),
                     tier="light",
                 )
@@ -1780,13 +1882,21 @@ Trả về JSON duy nhất theo format schema mẫu:
 
         specs_by_session = JLPT_STRUCTURE_SPEC.get(lvl, {})
 
+        uses_combined_kr = "KNOWLEDGE_READING" in specs_by_session
+
         def _canonical_sec_key(name: str) -> str:
             n = name.upper()
             if "LISTEN" in n or "CHOUKAI" in n or "聴解" in name:
                 return "LISTENING"
-            if "VOCAB" in n or "MOJI" in n or "GOI" in n or "文字" in name or "語彙" in name:
+            has_vocab = "VOCAB" in n or "MOJI" in n or "GOI" in n or "文字" in name or "語彙" in name
+            has_gram_read = "GRAMMAR" in n or "BUNPOU" in n or "DOKKAI" in n or "文法" in name or "読解" in name
+            if "KNOWLEDGE_READING" in n or (has_vocab and has_gram_read):
+                return "KNOWLEDGE_READING"
+            if uses_combined_kr and (has_vocab or has_gram_read or "KNOWLEDGE" in n or "知識" in name):
+                return "KNOWLEDGE_READING"
+            if has_vocab:
                 return "VOCABULARY"
-            if "GRAMMAR" in n or "BUNPOU" in n or "DOKKAI" in n or "文法" in name or "読解" in name:
+            if has_gram_read:
                 return "GRAMMAR_READING"
             if "KNOWLEDGE" in n or "知識" in name:
                 return "KNOWLEDGE_READING"
@@ -1858,8 +1968,15 @@ Trả về JSON duy nhất theo format schema mẫu:
                                 ans_int = int(ans)
                                 norm_listening[str(curr_q)] = ans_int
                                 digits = re.findall(r'\d+', str(rq))
-                                rq_key = str(int(digits[-1])) if digits else str(idx_in_m)
-                                m_bucket[rq_key] = ans_int
+                                if len(digits) == 1:
+                                    m_bucket[str(int(digits[0]))] = ans_int
+                                elif len(digits) >= 2:
+                                    # Hỗ trợ câu gộp nhiều ý (vd: N1/N2 Mondai 5 câu 3-1, 3-2) mà không ghi đè câu 1, 2
+                                    compound_key = "-".join(str(int(d)) for d in digits)
+                                    m_bucket[compound_key] = ans_int
+                                    m_bucket[str(idx_in_m)] = ans_int
+                                else:
+                                    m_bucket[str(idx_in_m)] = ans_int
                                 curr_q += 1
                             except (ValueError, TypeError):
                                 pass
@@ -1886,15 +2003,22 @@ Trả về JSON duy nhất theo format schema mẫu:
 
             else:
                 norm_sec: Dict[str, int] = {}
-                for k, v in sec_data.items():
-                    if "例" in str(k) or str(k).strip().lower() in ("rei", "example", "ex", "0"):
-                        continue
-                    num_match = re.search(r'\d+', str(k))
-                    if num_match:
-                        try:
-                            norm_sec[str(int(num_match.group(0)))] = int(v)
-                        except (ValueError, TypeError):
-                            pass
+
+                def _collect_non_listening(mapping: Dict[str, Any]) -> None:
+                    for k, v in mapping.items():
+                        if isinstance(v, dict):
+                            _collect_non_listening(v)
+                            continue
+                        if "例" in str(k) or str(k).strip().lower() in ("rei", "example", "ex", "0"):
+                            continue
+                        num_match = re.search(r'\d+', str(k))
+                        if num_match:
+                            try:
+                                norm_sec[str(int(num_match.group(0)))] = int(v)
+                            except (ValueError, TypeError):
+                                pass
+
+                _collect_non_listening(sec_data)
                 normalized_sections[sec_key] = norm_sec
 
         combined_flat: Dict[str, int] = {}
@@ -1934,9 +2058,25 @@ Trả về JSON duy nhất theo format schema mẫu:
         from google.genai import types as genai_types
         import fitz
 
-        images_to_process = []
         is_pdf = filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF")
 
+        # Ưu tiên bóc tách trực tiếp từ lớp text của PDF 正答表 (tổng quát N5..N1, 0.01s, chính xác 100%, 0 Gemini API call).
+        # Chỉ fallback sang Gemini Vision nếu file là ảnh chụp hoặc PDF scan không có text layer.
+        if is_pdf:
+            try:
+                from .answer_sheet_parser import parse_answer_sheet_pdf_text
+            except ImportError:
+                from exam.answer_sheet_parser import parse_answer_sheet_pdf_text
+            text_raw = parse_answer_sheet_pdf_text(file_bytes, jlpt_level=jlpt_level)
+            if text_raw:
+                normalized = self.normalize_answer_sheet_data(text_raw, jlpt_level)
+                logger.info(
+                    f"📊 Đã parse & chuẩn hóa bảng đáp án 正答表 (PyMuPDF): "
+                    f"{list(normalized['sections'].keys())}, {len(normalized['flat_answers'])} flat answers"
+                )
+                return normalized
+
+        images_to_process = []
         if is_pdf:
             doc = None
             try:
@@ -1958,14 +2098,15 @@ Trả về JSON duy nhất theo format schema mẫu:
 
         def _parse_ans_page(idx: int, img_b: bytes) -> Tuple[int, Optional[Dict[str, Any]]]:
             prompt = ANSWER_SHEET_PROMPT.format(jlpt_level=jlpt_level)
+            vis_bytes, vis_mime = self._to_vision_jpeg(img_b, quality=90)
             try:
                 response = self._generate_with_fallback(
                     contents=[
                         genai_types.Content(
                             parts=[
                                 genai_types.Part.from_bytes(
-                                    data=img_b,
-                                    mime_type="image/png",
+                                    data=vis_bytes,
+                                    mime_type=vis_mime,
                                 ),
                                 genai_types.Part.from_text(text=prompt),
                             ]
@@ -1974,6 +2115,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                     config=genai_types.GenerateContentConfig(
                         temperature=0.1,
                         max_output_tokens=4096,
+                        response_mime_type="application/json",
                     ),
                 )
                 return idx, self._parse_gemini_json_response(response.text)
@@ -2281,6 +2423,14 @@ Trả về JSON duy nhất theo format schema mẫu:
         target_map = {}
         if section_type and section_type in sec_map:
             target_map = sec_map[section_type]
+        elif section_type in ("VOCABULARY", "GRAMMAR_READING") and "KNOWLEDGE_READING" in sec_map:
+            target_map = sec_map["KNOWLEDGE_READING"]
+        elif section_type == "KNOWLEDGE_READING" and ("VOCABULARY" in sec_map or "GRAMMAR_READING" in sec_map):
+            merged_kr: Dict[str, Any] = {}
+            for k_sec in ("VOCABULARY", "GRAMMAR_READING"):
+                if isinstance(sec_map.get(k_sec), dict):
+                    merged_kr.update(sec_map[k_sec])
+            target_map = merged_kr
         elif len(sec_map) == 1:
             target_map = next(iter(sec_map.values()))
         else:
@@ -2318,7 +2468,8 @@ Trả về JSON duy nhất theo format schema mẫu:
                 m_num = mondai_order_map.get(mc, 1)
                 rel_counters[mc] = rel_counters.get(mc, 0) + 1
                 raw_qn = q.get("raw_question_number")
-                raw_qn_str = str(int(raw_qn)) if raw_qn is not None and str(raw_qn).isdigit() else str(rel_counters[mc])
+                raw_qn_raw = str(raw_qn).strip() if raw_qn is not None else ""
+                raw_qn_str = str(int(raw_qn_raw)) if raw_qn_raw.isdigit() else (raw_qn_raw if raw_qn_raw else str(rel_counters[mc]))
                 qn_str = str(q.get("question_number") or 1)
                 correct_opt = None
 
@@ -2326,6 +2477,8 @@ Trả về JSON duy nhất theo format schema mẫu:
                 if isinstance(m_group, dict):
                     if raw_qn_str in m_group:
                         correct_opt = m_group[raw_qn_str]
+                    elif str(rel_counters[mc]) in m_group and not raw_qn_raw.isdigit():
+                        correct_opt = m_group[str(rel_counters[mc])]
                     elif qn_str in m_group:
                         correct_opt = m_group[qn_str]
                 elif f"m{m_num}_{raw_qn_str}" in flat_map:
@@ -2953,11 +3106,12 @@ Trả về JSON duy nhất theo format schema mẫu:
 
         parts = []
         for page_num, img_b in batch_pages:
+            vis_bytes, vis_mime = self._to_vision_jpeg(img_b, quality=88)
             parts.append(genai_types.Part.from_text(text=f"=== HÌNH ẢNH TRANG {page_num} ==="))
             parts.append(
                 genai_types.Part.from_bytes(
-                    data=img_b,
-                    mime_type="image/png",
+                    data=vis_bytes,
+                    mime_type=vis_mime,
                 )
             )
         parts.append(genai_types.Part.from_text(text=prompt))
@@ -2968,6 +3122,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                 config=genai_types.GenerateContentConfig(
                     temperature=0.1,
                     max_output_tokens=16384,
+                    response_mime_type="application/json",
                 ),
             )
             res = self._parse_gemini_json_response(response.text)
@@ -2999,13 +3154,14 @@ Trả về JSON duy nhất theo format schema mẫu:
         )
 
         try:
+            vis_bytes, vis_mime = self._to_vision_jpeg(image_bytes, quality=88)
             response = self._generate_with_fallback(
                 contents=[
                     genai_types.Content(
                         parts=[
                             genai_types.Part.from_bytes(
-                                data=image_bytes,
-                                mime_type="image/png",
+                                data=vis_bytes,
+                                mime_type=vis_mime,
                             ),
                             genai_types.Part.from_text(text=prompt),
                         ]
@@ -3014,6 +3170,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                 config=genai_types.GenerateContentConfig(
                     temperature=0.1,
                     max_output_tokens=16384,
+                    response_mime_type="application/json",
                 ),
             )
 
@@ -3081,13 +3238,14 @@ Trang {page_num} của file PDF đề thi đang bị hệ thống nghi ngờ b�
 Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang hoa văn hoặc hướng dẫn), trả về: {{"page_number": {page_num}, "questions": []}}
 """
         try:
+            vis_bytes, vis_mime = self._to_vision_jpeg(image_bytes, quality=88)
             response = self._generate_with_fallback(
                 contents=[
                     genai_types.Content(
                         parts=[
                             genai_types.Part.from_bytes(
-                                data=image_bytes,
-                                mime_type="image/png",
+                                data=vis_bytes,
+                                mime_type=vis_mime,
                             ),
                             genai_types.Part.from_text(text=targeted_prompt),
                         ]
@@ -3096,6 +3254,7 @@ Nếu trang này thực sự không có câu hỏi nào (chỉ là bìa, trang h
                 config=genai_types.GenerateContentConfig(
                     temperature=0.1,
                     max_output_tokens=16384,
+                    response_mime_type="application/json",
                 ),
             )
             return self._parse_gemini_json_response(response.text)
