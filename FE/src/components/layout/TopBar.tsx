@@ -11,7 +11,7 @@ import {
   PanelLeftOpen,
   Crown,
 } from 'lucide-react'
-import { Tooltip } from 'antd'
+import { ConfigProvider, Tooltip } from 'antd'
 import {
   useAuthStore,
   useAuthModalStore,
@@ -37,6 +37,14 @@ import { cn } from '@/utils/cn'
  *
  * Sidebar bắt đầu từ dưới header này (top: var(--topbar-h) = 56px, khai báo ở index.css).
  */
+
+/**
+ * Header là `position: fixed`, còn popup antd (Tooltip/Popover) mặc định gắn vào `body` dạng `absolute`
+ * → khi cuộn trang, popup trôi theo trang và tách khỏi nút. Gắn popup vào phần tử cha của nút
+ * (nằm trong header) để popup đứng yên cùng header.
+ */
+const getHeaderPopupContainer = (trigger?: HTMLElement) => trigger?.parentElement ?? document.body
+
 export const TopBar: React.FC = () => {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const user = useAuthStore((s) => s.user)
@@ -53,6 +61,7 @@ export const TopBar: React.FC = () => {
 
   return (
     <header className="fixed top-0 inset-x-0 z-50 bg-surface/90 backdrop-blur-md border-b border-gray-200/80 h-(--topbar-h)">
+      <ConfigProvider getPopupContainer={getHeaderPopupContainer}>
       <div className="h-(--topbar-h) flex items-center justify-between gap-2 pl-0 pr-2 sm:pr-4 lg:pr-5">
         {/* Trái: hamburger/toggle + logo */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -176,6 +185,7 @@ export const TopBar: React.FC = () => {
           )}
         </div>
       </div>
+      </ConfigProvider>
     </header>
   )
 }
