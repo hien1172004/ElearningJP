@@ -164,10 +164,11 @@ public class DictionaryController {
                     sự kiện "người dùng đã tra 1 từ" để cập nhật tiến độ học tập.
 
                     Định nghĩa nghiệp vụ:
-                    - **Mỗi lần tra** đều được ghi nhận vào `lookups` (tổng số lần tra từ).
-                    - Chỉ lần tra **đầu tiên** của một mục (từ vựng / ngữ pháp / Hán tự) mới
-                      được tính vào "từ đã học" (`new_items_learned`). Tra lại từ đã học
-                      **không** cộng dồn vào "từ đã học".
+                    - Chỉ **từ vựng** được tính: mỗi lần tra từ vựng cộng vào `lookups` \
+                    (số lần tra từ); lần tra **đầu tiên** của một từ mới được tính vào \
+                    "từ đã học" (`new_items_learned`). Tra lại từ đã học **không** cộng dồn.
+                    - Tra **chữ Hán / ngữ pháp** chỉ được lưu làm lịch sử thô, **không** tính vào \
+                    số lần tra từ, từ đã học, XP, streak, bảng xếp hạng hay "Top từ tra nhiều nhất".
 
                     FE gọi endpoint này (fire-and-forget) sau khi người dùng mở \
                     chi tiết 1 từ vựng / chữ Hán / ngữ pháp.""")

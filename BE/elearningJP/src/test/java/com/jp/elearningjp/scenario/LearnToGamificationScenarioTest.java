@@ -4,6 +4,7 @@ import com.jp.elearningjp.dto.request.curriculum.LessonProgressUpdateRequest;
 import com.jp.elearningjp.dto.response.curriculum.EnrollmentResponse;
 import com.jp.elearningjp.exception.AppException;
 import com.jp.elearningjp.exception.ErrorCode;
+import com.jp.elearningjp.repository.gamification.StudyEventRepository;
 import com.jp.elearningjp.service.curriculum.EnrollmentService;
 import com.jp.elearningjp.service.curriculum.ProgressService;
 import com.jp.elearningjp.service.gamification.StudyTrackerService;
@@ -19,7 +20,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +48,7 @@ class LearnToGamificationScenarioTest extends ScenarioTestBase {
     @Autowired XpService xpService; // chỉ để đọc cấu hình điểm bảng xếp hạng (learned_item_points / lesson_points)
     @Autowired LeaderboardService leaderboardService;
     @Autowired Clock clock;
+    @Autowired StudyEventRepository studyEventRepository;
 
     @Test
     @DisplayName("Học trọn khóa 2 bài: tiến độ, trạng thái khóa và thống kê ngày đi đúng theo từng bước")
@@ -100,7 +105,7 @@ class LearnToGamificationScenarioTest extends ScenarioTestBase {
     }
 
     @Test
-    @DisplayName("Hoàn thành bài rồi học từ mới: điểm bảng xếp hạng = từ mới × điểm từ + bài đã xong × điểm bài")
+    @DisplayName("Hoàn thành bài rồi học từ mới: điểm bảng xếp hạng = từ mới × điểm từ + bài đã xong × điểm bài; tra chữ Hán không được tính")
     void leaderboardScoreCombinesLearnedWordsAndCompletedLessons() {
         long studentId = createStudent("hoc-ca-hai");
         CourseFixture course = createPublishedCourse(1);
@@ -110,13 +115,36 @@ class LearnToGamificationScenarioTest extends ScenarioTestBase {
         enrollmentService.enrollInCourse(course.courseId());
         progressService.completeLesson(course.lessonIds().get(0));
         studyTrackerService.recordLookup(studentId, LookupTargetType.VOCAB, 900_101L, null);
-        studyTrackerService.recordLookup(studentId, LookupTargetType.KANJI, null, "日");
+        studyTrackerService.recordLookup(studentId, LookupTargetType.KANJI, null, "日"); // chữ Hán: không tính
 
-        assertThat(learnedItemCount(studentId)).isEqualTo(2);
+        assertThat(learnedItemCount(studentId)).isEqualTo(1);
         assertThat(dailyStat("lessons_completed", studentId)).isEqualTo(1);
-        assertThat(dailyStat("new_items_learned", studentId)).isEqualTo(2);
+        assertThat(dailyStat("new_items_learned", studentId)).isEqualTo(1);
+        assertThat(dailyStat("lookups", studentId)).isEqualTo(1);
         assertThat(leaderboardService.getScore(studentId, weekKey))
-                .isEqualTo(2L * xpService.getLearnedItemPoints() + xpService.getLessonPoints());
+                .isEqualTo(1L * xpService.getLearnedItemPoints() + xpService.getLessonPoints());
+    }
+
+    @Test
+    @DisplayName("Top từ tra nhiều nhất chỉ xếp hạng từ vựng, bỏ qua chữ Hán và ngữ pháp")
+    void topLookupsOnlyRankVocabulary() {
+        long studentId = createStudent("top-tra");
+        long word = 900_201L;
+
+        studyTrackerService.recordLookup(studentId, LookupTargetType.VOCAB, word, null);
+        studyTrackerService.recordLookup(studentId, LookupTargetType.KANJI, null, "日");
+        studyTrackerService.recordLookup(studentId, LookupTargetType.KANJI, null, "日");
+        studyTrackerService.recordLookup(studentId, LookupTargetType.GRAMMAR, 900_301L, null);
+
+        List<Object[]> allTime = studyEventRepository.countTopLookupsAllTime(studentId, 10);
+        List<Object[]> inRange = studyEventRepository.countTopLookupsInRange(
+                studentId, Instant.now().minus(1, ChronoUnit.DAYS), Instant.now().plus(1, ChronoUnit.DAYS), 10);
+
+        for (List<Object[]> rows : List.of(allTime, inRange)) {
+            assertThat(rows).hasSize(1);
+            assertThat(rows.get(0)[0].toString()).isEqualTo("VOCAB");
+            assertThat(((Number) rows.get(0)[1]).longValue()).isEqualTo(word);
+        }
     }
 
     @Test
