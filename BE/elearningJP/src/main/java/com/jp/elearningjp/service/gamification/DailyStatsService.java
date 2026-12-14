@@ -181,6 +181,12 @@ public class DailyStatsService {
                 .build();
     }
 
+    /** Daily stats của hôm nay (múi giờ nghiệp vụ), không tạo mới; null nếu chưa có. */
+    @Transactional(readOnly = true)
+    public UserDailyStats getTodayOrNull(Long userId) {
+        return getOrNull(userId, LocalDate.now(clock));
+    }
+
     /** Lay daily stats hom nay, khong tao moi. */
     @Transactional(readOnly = true)
     public UserDailyStats getOrNull(Long userId, LocalDate date) {

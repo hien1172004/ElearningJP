@@ -26,6 +26,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *   <li>{@code new_items_learned} — so MUC MOI (moi muc chi tinh 1 lan, lan dau tien).
  *       Nguon su that: bang {@code user_learned_items} (unique constraint).</li>
  *   <li>{@code lookups} — TONG so lan tra (ke ca tra lai tu cu).</li>
+ *   <li>Ca hai chi tinh TU VUNG; tra chu Han / ngu phap chi ghi {@code study_events}.</li>
  * </ul>
  *
  * <p><b>Lookup scoring:</b></p>
@@ -56,6 +57,7 @@ public class StudyTrackerService {
      * <p>Luong xu ly:</p>
      * <ol>
      *   <li>Ghi study_events (lookup) - moi lan tra deu ghi</li>
+     *   <li>Chữ Hán / ngữ pháp: dừng ở đây — không tính lần tra, không tính từ đã học</li>
      *   <li>Đăng ký "mục đã học" (LearnedItemService) → biết đây là từ MỚI hay từ CŨ</li>
      *   <li>Upsert daily_stats (lookups tang LUÔN, new_items_learned chỉ tang khi từ mới)</li>
      *   <li>Neu scored=true: cong XP + streak + ZINCRBY (sau commit)</li>
@@ -70,6 +72,19 @@ public class StudyTrackerService {
             studyEventService.logLookup(userId, targetType, targetId, sourceRef, 0);
         } catch (Exception ex) {
             log.warn("[StudyTracker] studyEvents.logLookup failed for user {}: {}", userId, ex.getMessage());
+        }
+
+        // Chỉ TỪ VỰNG được tính vào "số lần tra từ" và "từ đã học" (kéo theo XP tra từ,
+        // mục tiêu ngày, streak, leaderboard, top-lookups). Tra chữ Hán / ngữ pháp chỉ ghi
+        // study_events ở bước 1 làm lịch sử thô, không đụng daily stats và không hiện ở
+        // trang Progress → không cần xoá cache Progress.
+        if (targetType != LookupTargetType.VOCAB) {
+            try {
+                return dailyStatsService.getTodayOrNull(userId);
+            } catch (Exception ex) {
+                log.warn("[StudyTracker] dailyStats.getTodayOrNull failed for user {}: {}", userId, ex.getMessage());
+                return null;
+            }
         }
 
         // 2. Đăng ký "mục đã học" - quyết định từ này là MỚI hay đã học trước đó.
