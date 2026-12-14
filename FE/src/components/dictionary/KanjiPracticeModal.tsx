@@ -16,8 +16,6 @@ import {
   HelpCircle,
   Search,
   PenLine,
-  MousePointer,
-  Hand,
 } from 'lucide-react'
 import type { CharacterStroke } from '@/types'
 import {
@@ -26,8 +24,6 @@ import {
   type StrokeAssessmentResponse,
 } from '@/services'
 import { HanziWriterPractice } from './HanziWriterPractice'
-import { HandInputLayer, HandInputHint } from './HandInputLayer'
-import type { Point } from '@/lib/handTracking'
 import { useHandwritingSummary, useSaveHandwritingPractice } from '@/hooks/useHandwritingPractice'
 import type { HandwritingPracticeLogPayload } from '@/services'
 
@@ -93,8 +89,6 @@ interface KanjiPracticeModalProps {
   meaningVi?: string
   hanViet?: string
   strokes?: CharacterStroke[]
-  /** Nguồn nhập khi mở modal: chuột (mặc định) hoặc bằng tay qua camera */
-  initialInputMode?: 'mouse' | 'hand'
   /** Bài học đang mở modal (để lưu điểm luyện viết theo bài); bỏ trống khi luyện ở từ điển */
   lessonId?: number
 }
@@ -106,7 +100,6 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
   meaningVi: propMeaning,
   hanViet: propHanViet,
   strokes: propStrokes,
-  initialInputMode = 'mouse',
   lessonId,
 }) => {
   // Khoá cuộn trang phía sau khi lớp phủ tự dựng đang mở
@@ -121,24 +114,6 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
   const [assessment, setAssessment] = useState<StrokeAssessmentResponse | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [practiceMode, setPracticeMode] = useState<'guided' | 'freehand'>('guided')
-  // Nguồn nhập nét độc lập với chế độ luyện: cả 2 chế độ đều dùng được chuột hoặc tay
-  const [inputMode, setInputMode] = useState<'mouse' | 'hand'>(initialInputMode)
-  const isHand = inputMode === 'hand'
-  const handStrokeRef = useRef<StrokePoint[]>([])
-
-  // Mỗi lần mở modal lấy lại nguồn nhập ban đầu (vd: nút "Luyện bằng tay" trong bài học)
-  useEffect(() => {
-    if (isOpen) setInputMode(initialInputMode)
-  }, [isOpen, initialInputMode])
-
-  // Đổi nguồn nhập → xoá nét & kết quả cũ (điểm 2 nguồn chấm theo ngưỡng khác nhau)
-  useEffect(() => {
-    handStrokeRef.current = []
-    setUserStrokes([])
-    setCurrentStroke([])
-    setAssessment(null)
-    setErrorMessage(null)
-  }, [inputMode])
 
   // Hỗ trợ gõ chữ bất kỳ để luyện
   const [customInputChar, setCustomInputChar] = useState<string>('')
@@ -237,7 +212,7 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
     if (!savePractice.canSave) return
     setSaveInfo({ status: 'saving' })
     savePractice.mutate(
-      { ...payload, character: currentChar, lessonId: logLessonId, inputMode: isHand ? 'AIR' : 'MOUSE' },
+      { ...payload, character: currentChar, lessonId: logLessonId, inputMode: 'MOUSE' },
       {
         onSuccess: (res) => setSaveInfo({ status: 'saved', newBest: res?.newBest }),
         onError: () => setSaveInfo({ status: 'error' }),
@@ -245,11 +220,12 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
     )
   }
 
-  // Thống kê của đúng chế độ + nguồn nhập đang chọn (2 thang điểm khác nhau, không gộp)
+  // Thống kê của đúng chế độ đang chọn, chỉ lấy lượt luyện bằng chuột/cảm ứng
+  // (điểm viết bằng tay qua camera cũ chấm theo ngưỡng khác nên không gộp)
   const currentModeStat = practiceSummary?.stats.find(
     (st) =>
       st.practiceMode === (practiceMode === 'guided' ? 'GUIDED' : 'FREEHAND') &&
-      st.inputMode === (isHand ? 'AIR' : 'MOUSE'),
+      st.inputMode === 'MOUSE',
   )
 
   const CANVAS_SIZE = 320
@@ -371,27 +347,6 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
     setCurrentStroke([])
   }
 
-  // 2b. Nét vẽ bằng tay (toạ độ đã quy về pixel ô vẽ bởi HandInputLayer)
-  const handleHandStart = useCallback((p: Point) => {
-    handStrokeRef.current = [{ ...p, t: Date.now() }]
-    setCurrentStroke(handStrokeRef.current)
-  }, [])
-
-  const handleHandMove = useCallback((p: Point) => {
-    handStrokeRef.current = [...handStrokeRef.current, { ...p, t: Date.now() }]
-    setCurrentStroke(handStrokeRef.current)
-  }, [])
-
-  const handleHandEnd = useCallback(() => {
-    const stroke = handStrokeRef.current
-    handStrokeRef.current = []
-    if (stroke.length > 1) {
-      setUserStrokes((prev) => [...prev, stroke])
-      setAssessment(null)
-    }
-    setCurrentStroke([])
-  }, [])
-
   // 3. Các nút điều khiển nét
   const handleUndo = () => {
     if (userStrokes.length > 0) {
@@ -431,7 +386,7 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
         canvas_width: CANVAS_SIZE,
         canvas_height: CANVAS_SIZE,
         reference_strokes: refStrokes,
-        input_mode: isHand ? 'air' : 'mouse',
+        input_mode: 'mouse',
       })
 
       if (response.success) {
@@ -529,7 +484,7 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
         </div>
 
         {/* Thanh chuyển đổi Chế độ Luyện viết */}
-        <div className="px-6 py-2 bg-indigo-50/50 border-b border-indigo-100/60 flex items-center justify-between">
+        <div className="px-6 py-2 bg-indigo-50/50 border-b border-indigo-100/60 flex items-center">
           <div className="flex items-center gap-1.5 p-1 bg-surface rounded-2xl border border-gray-200/80 shadow-2xs">
             <button
               type="button"
@@ -556,32 +511,6 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
               <span>Chế độ 2: Tự do viết & AI Chấm điểm</span>
             </button>
           </div>
-
-          {/* Công tắc nguồn nhập: Chuột / Bằng tay (camera) */}
-          <div className="flex items-center gap-1 p-1 bg-surface rounded-2xl border border-gray-200/80 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => setInputMode('mouse')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                !isHand ? 'bg-indigo-600 text-white shadow-xs' : 'text-gray-600 hover:text-indigo-600 hover:bg-indigo-50/60'
-              }`}
-            >
-              <MousePointer className="w-3.5 h-3.5" />
-              <span>Chuột</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setInputMode('hand')}
-              disabled={!navigator.mediaDevices?.getUserMedia}
-              title="Viết trên không bằng ngón trỏ trước webcam"
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                isHand ? 'bg-sky-600 text-white shadow-xs' : 'text-gray-600 hover:text-sky-600 hover:bg-sky-50/60'
-              }`}
-            >
-              <Hand className="w-3.5 h-3.5" />
-              <span>Bằng tay</span>
-            </button>
-          </div>
         </div>
 
         {/* Thân Modal: Khung vẽ & Bảng kết quả */}
@@ -594,8 +523,6 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
                 <HanziWriterPractice
                   character={currentChar}
                   size={CANVAS_SIZE}
-                  inputMode={inputMode}
-                  onFallbackToMouse={() => setInputMode('mouse')}
                   onCompleteQuiz={(summary) => {
                     persistResult({
                       practiceMode: 'GUIDED',
@@ -685,27 +612,16 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
                     ref={canvasRef}
                     width={CANVAS_SIZE}
                     height={CANVAS_SIZE}
-                    className={`w-full h-full relative z-10 ${isHand ? '' : 'cursor-crosshair'}`}
-                    onMouseDown={isHand ? undefined : handleStart}
-                    onMouseMove={isHand ? undefined : handleMove}
-                    onMouseUp={isHand ? undefined : handleEnd}
-                    onMouseLeave={isHand ? undefined : handleEnd}
-                    onTouchStart={isHand ? undefined : handleStart}
-                    onTouchMove={isHand ? undefined : handleMove}
-                    onTouchEnd={isHand ? undefined : handleEnd}
+                    className="w-full h-full relative z-10 cursor-crosshair"
+                    onMouseDown={handleStart}
+                    onMouseMove={handleMove}
+                    onMouseUp={handleEnd}
+                    onMouseLeave={handleEnd}
+                    onTouchStart={handleStart}
+                    onTouchMove={handleMove}
+                    onTouchEnd={handleEnd}
                   />
-
-                  {isHand && (
-                    <HandInputLayer
-                      size={CANVAS_SIZE}
-                      onStrokeStart={handleHandStart}
-                      onStrokeMove={handleHandMove}
-                      onStrokeEnd={handleHandEnd}
-                      onFallbackToMouse={() => setInputMode('mouse')}
-                    />
-                  )}
                 </div>
-                {isHand && <HandInputHint />}
 
                 {/* Thanh công cụ vẽ: Xóa nét, Xóa hết, Chấm điểm */}
                 <div className="flex items-center gap-2 mt-4 w-full justify-center">
@@ -760,7 +676,7 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
 
           {/* Cột phải: Bảng kết quả chấm điểm & Nhận xét sư phạm (5 cột) */}
           <div className="lg:col-span-5 flex flex-col space-y-4">
-            {/* Lịch sử luyện chữ này (theo chế độ + nguồn nhập đang chọn) */}
+            {/* Lịch sử luyện chữ này (theo chế độ đang chọn) */}
             {currentModeStat && (
               <div className="px-4 py-2.5 rounded-md border border-indigo-100 bg-indigo-50/50 text-xs flex items-center justify-between gap-3">
                 <span className="text-gray-600">
@@ -800,9 +716,6 @@ export const KanjiPracticeModal: React.FC<KanjiPracticeModalProps> = ({
                   </div>
 
                   <p className="text-xs font-medium mt-1">{assessment.feedback}</p>
-                  {isHand && (
-                    <p className="text-[10px] font-semibold text-sky-700 mt-1">✋ Viết bằng tay — áp dụng ngưỡng chấm nới</p>
-                  )}
                   {saveInfo && (
                     <p className="text-[10px] font-semibold mt-1 text-gray-500">
                       {saveInfo.status === 'saving'

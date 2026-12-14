@@ -1,5 +1,5 @@
 ﻿import React, { useState, useEffect, useMemo } from 'react'
-import { Volume2, ChevronLeft, ChevronRight, BookOpen, SpeakerIcon, PenTool, Loader2, Hand } from 'lucide-react'
+import { Volume2, ChevronLeft, ChevronRight, BookOpen, SpeakerIcon, PenTool, Loader2 } from 'lucide-react'
 import { playSmartAudio, speakJapanese } from '@/utils'
 import { useKanjiItemDetail, useKanjiDetail } from '@/hooks'
 import { useHandwritingSummary } from '@/hooks/useHandwritingPractice'
@@ -90,24 +90,17 @@ const KanjiStudyCard: React.FC<KanjiStudyCardProps> = ({ item, lessonId }) => {
 
   // ===== Luyện viết AI (modal KanjiPracticeModal) =====
   const [isPracticeOpen, setIsPracticeOpen] = useState<boolean>(false)
-  // Nguồn nhập khi mở modal: nút "Luyện bằng tay" mở thẳng chế độ viết trên không qua camera
-  const [practiceInput, setPracticeInput] = useState<'mouse' | 'hand'>('mouse')
-  const openPractice = (input: 'mouse' | 'hand') => {
-    setPracticeInput(input)
-    setIsPracticeOpen(true)
-  }
   // `LessonKanjiItem` không chứa field `strokes` → gọi endpoint từ điển để lấy nét chuẩn.
   // Fetch ngay khi thẻ hiển thị (mỗi trang chỉ có 1 chữ Hán) để khi user bấm nút thì modal
   // mở lên đã có sẵn nét chuẩn, không nhấp nháy "0 nét". React Query cache 5 phút.
   const { data: kanjiDetail, isLoading: isKanjiLoading } = useKanjiDetail(item.character)
-  // Điểm luyện viết cao nhất của tôi cho chữ này trong bài (mọi chế độ)
+  // Điểm luyện viết cao nhất của tôi cho chữ này trong bài (cả 2 chế độ luyện, chỉ tính
+  // lượt dùng chuột/cảm ứng — điểm viết bằng tay qua camera cũ chấm theo ngưỡng khác)
   const { data: practiceSummary } = useHandwritingSummary(item.character, lessonId, { enabled: lessonId != null })
-  const bestOf = (input: 'MOUSE' | 'AIR') => {
-    const scores = (practiceSummary?.stats ?? []).filter((st) => st.inputMode === input).map((st) => st.bestScore)
-    return scores.length ? Math.round(Math.max(...scores)) : null
-  }
-  const bestMouse = bestOf('MOUSE')
-  const bestAir = bestOf('AIR')
+  const mouseScores = (practiceSummary?.stats ?? [])
+    .filter((st) => st.inputMode === 'MOUSE')
+    .map((st) => st.bestScore)
+  const bestScore = mouseScores.length ? Math.round(Math.max(...mouseScores)) : null
 
   return (
     <>
@@ -148,7 +141,7 @@ const KanjiStudyCard: React.FC<KanjiStudyCardProps> = ({ item, lessonId }) => {
                 {/* Nút luyện viết AI — mở modal luyện viết & chấm điểm nét (giống trang từ điển) */}
                 <button
                   type="button"
-                  onClick={() => openPractice('mouse')}
+                  onClick={() => setIsPracticeOpen(true)}
                   disabled={isKanjiLoading}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-amber-500 hover:bg-amber-600 active:scale-95 transition text-sm font-semibold text-white shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   title="Luyện viết & Chấm điểm nét AI"
@@ -159,18 +152,6 @@ const KanjiStudyCard: React.FC<KanjiStudyCardProps> = ({ item, lessonId }) => {
                     <PenTool className="w-4 h-4" />
                   )}
                   Luyện viết AI
-                </button>
-
-                {/* Luyện viết bằng tay (Air Writing) — cùng modal, bật sẵn nhập bằng camera */}
-                <button
-                  type="button"
-                  onClick={() => openPractice('hand')}
-                  disabled={isKanjiLoading}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-sky-600 hover:bg-sky-700 active:scale-95 transition text-sm font-semibold text-white shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                  title="Viết chữ trên không bằng ngón trỏ trước webcam và được chấm điểm"
-                >
-                  <Hand className="w-4 h-4" />
-                  Luyện bằng tay
                 </button>
 
                 {/* Lưu chữ Hán vào sổ tay (chỉ khi đang học trong bài, không hiện ở popup xem trước) */}
@@ -184,12 +165,9 @@ const KanjiStudyCard: React.FC<KanjiStudyCardProps> = ({ item, lessonId }) => {
                   />
                 )}
 
-                {(bestMouse != null || bestAir != null) && (
+                {bestScore != null && (
                   <span className="text-xs text-gray-600 font-medium">
-                    Điểm cao nhất:{' '}
-                    {bestMouse != null && <b className="text-amber-700">🖱 {bestMouse}</b>}
-                    {bestMouse != null && bestAir != null && ' • '}
-                    {bestAir != null && <b className="text-sky-700">✋ {bestAir}</b>}
+                    Điểm cao nhất: <b className="text-amber-700">{bestScore}</b>
                   </span>
                 )}
               </div>
@@ -284,7 +262,6 @@ const KanjiStudyCard: React.FC<KanjiStudyCardProps> = ({ item, lessonId }) => {
           meaningVi={item.meaningVi}
           hanViet={item.hanViet}
           strokes={kanjiDetail?.strokes ?? []}
-          initialInputMode={practiceInput}
           lessonId={lessonId}
         />
       )}
