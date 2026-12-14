@@ -34,6 +34,7 @@ import { MaziikoMascot } from '@/components/speaking/MaziikoMascot'
 import { useSpeechRecognition, cleanDuplicateSpeech } from '@/hooks/useSpeechRecognition'
 import { useTtsPlayback } from '@/hooks/useTtsPlayback'
 import { playSmartAudio } from '@/utils'
+import { QUERY_KEYS } from '@/lib/queryKeys'
 import type { LessonSpeakingScenario } from '@/types/course.types'
 import type { AiScenario, AiMessage, AiSession, SampleDialogueLine, ScenarioTask } from '@/types/speaking.types'
 
@@ -310,7 +311,7 @@ export const SpeakingStudyView: React.FC<SpeakingStudyViewProps> = ({
         updated.add(currentKey)
         return updated
       })
-      queryClient.invalidateQueries({ queryKey: ['curriculum', 'lessons', lessonId] })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.lesson.detail(lessonId) })
     }
   }, [isGoalReached, rawScenario, activeScenarioIndex, lessonId, queryClient])
 

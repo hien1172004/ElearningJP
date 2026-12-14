@@ -23,6 +23,7 @@ import com.jp.elearningjp.repository.content.GrammarPointRepository;
 import com.jp.elearningjp.repository.content.VocabularyRepository;
 import com.jp.elearningjp.repository.content.WritingCharacterRepository;
 import com.jp.elearningjp.repository.curriculum.LessonRepository;
+import com.jp.elearningjp.repository.user.UserRepository;
 import com.jp.elearningjp.shared.enums.CommentTargetType;
 import com.jp.elearningjp.shared.util.CourseAccessGuard;
 import com.jp.elearningjp.shared.util.CurrentUserService;
@@ -76,6 +77,7 @@ class CommentServiceTest {
     @Mock VocabularyRepository vocabularyRepository;
     @Mock WritingCharacterRepository writingCharacterRepository;
     @Mock GrammarPointRepository grammarPointRepository;
+    @Mock UserRepository userRepository;
     @Mock CurrentUserService currentUserService;
     @Mock CourseAccessGuard courseAccessGuard;
     @Mock ApplicationEventPublisher eventPublisher;
@@ -352,6 +354,32 @@ class CommentServiceTest {
                 .extracting(c -> c.getModerator()).containsExactly(false);
         assertThat(service.getRepliesByComment(COMMENT_ID, 1, 5).getItems())
                 .extracting(r -> r.getModerator()).containsExactly(false);
+    }
+
+    // ---- nhãn vai trò tác giả
+
+    @Test
+    void authorBadge_adminWinsOverTeacher_teacherShown_studentHasNone() {
+        User teacher = user(3L);
+        Comment byAdmin = comment; // tác giả AUTHOR_ID: có cả ADMIN, TEACHER, USER
+        Comment byTeacher = Comment.builder().targetType(CommentTargetType.LESSON).targetId(LESSON_ID)
+                .user(teacher).content("t").build();
+        byTeacher.setId(102L);
+        Comment byStudent = Comment.builder().targetType(CommentTargetType.LESSON).targetId(LESSON_ID)
+                .user(viewer).content("s").build();
+        byStudent.setId(103L);
+        when(commentRepository.findByTarget(any(), anyLong(), any()))
+                .thenAnswer(i -> new PageImpl<>(List.of(byAdmin, byTeacher, byStudent), i.getArgument(2, Pageable.class), 3));
+        when(userRepository.findRoleNamesByUserIds(any())).thenReturn(List.of(
+                new Object[]{AUTHOR_ID, "TEACHER"}, new Object[]{AUTHOR_ID, "ADMIN"}, new Object[]{AUTHOR_ID, "USER"},
+                new Object[]{3L, "TEACHER"}, new Object[]{3L, "USER"},
+                new Object[]{VIEWER_ID, "USER"}));
+
+        CommentListResponse response = service.getCommentsByTarget(CommentTargetType.LESSON, LESSON_ID, 1, 5);
+
+        assertThat(response.getItems()).extracting(c -> c.getUser().getBadge())
+                .containsExactly("ADMIN", "TEACHER", null);
+        verify(userRepository, times(1)).findRoleNamesByUserIds(any()); // 1 query cho cả trang
     }
 
     // ---- phân trang & hiệu năng

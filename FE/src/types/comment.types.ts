@@ -11,11 +11,16 @@
 /** Loại đối tượng mà bình luận được gắn vào. */
 export type CommentTargetType = 'LESSON' | 'VOCABULARY' | 'KANJI' | 'GRAMMAR'
 
-/** Thông tin tối giản của user — BE cố tình không trả email / role. */
+/** Nhãn vai trò của người bình luận — admin (kể cả có thêm role khác) luôn là 'ADMIN'. */
+export type CommentUserBadge = 'ADMIN' | 'TEACHER'
+
+/** Thông tin tối giản của user — BE cố tình không trả email / danh sách role, chỉ trả nhãn. */
 export interface CommentUserInfo {
   id: number
   fullName?: string
   avatarUrl?: string
+  /** Không có = học viên thường. */
+  badge?: CommentUserBadge
 }
 
 /**

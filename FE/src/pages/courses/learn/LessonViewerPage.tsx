@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   CheckCircle2,
@@ -250,27 +250,46 @@ export const LessonViewerPage: React.FC = () => {
   // Số mục đã xem + quiz đạt trong phiên (hiện ngay, không chờ server) — gộp với giá trị server bằng max.
   // Gắn kèm mã bài: chuyển bài không mount lại trang, nếu xóa bằng effect thì effect gửi tiến độ (chạy cùng lượt)
   // vẫn thấy số của bài cũ và ghi nhầm sang bài mới. Khác mã bài → coi như trống.
-  const [local, setLocal] = useState<{ lessonId: number; viewed: ViewedMap; quizPassed: boolean }>({
+  const [local, setLocal] = useState<{ lessonId: number; viewed: ViewedMap; quizPassed: boolean; speakingDone: boolean }>({
     lessonId: lId,
     viewed: {},
     quizPassed: false,
+    speakingDone: false,
   })
   const isLocalOfThisLesson = local.lessonId === lId
   const localViewed = isLocalOfThisLesson ? local.viewed : EMPTY_VIEWED
   // Quiz đạt trong phiên; khi tải lại, server đã ghi bài COMPLETED nên không cần lưu riêng
   const quizPassed = isLocalOfThisLesson && local.quizPassed
+  // Xong hết tình huống luyện nói trong phiên (hiện 100% ngay, không chờ tải lại lesson detail)
+  const speakingDoneLocal = isLocalOfThisLesson && local.speakingDone
 
   const markViewed = (kind: PageKind, count: number) => {
     setLocal((prev) => {
       const same = prev.lessonId === lId
       const viewed = same ? prev.viewed : {}
       if (same && (viewed[kind] ?? 0) >= count) return prev
-      return { lessonId: lId, viewed: { ...viewed, [kind]: count }, quizPassed: same && prev.quizPassed }
+      return {
+        lessonId: lId,
+        viewed: { ...viewed, [kind]: count },
+        quizPassed: same && prev.quizPassed,
+        speakingDone: same && prev.speakingDone,
+      }
     })
   }
   const markQuizPassed = () => {
-    setLocal((prev) => ({ lessonId: lId, viewed: prev.lessonId === lId ? prev.viewed : {}, quizPassed: true }))
+    setLocal((prev) => {
+      const same = prev.lessonId === lId
+      return { lessonId: lId, viewed: same ? prev.viewed : {}, quizPassed: true, speakingDone: same && prev.speakingDone }
+    })
   }
+  // useCallback: SpeakingStudyView đặt hàm này trong deps của effect, cần giữ nguyên tham chiếu
+  const markSpeakingDone = useCallback(() => {
+    setLocal((prev) => {
+      const same = prev.lessonId === lId
+      if (same && prev.speakingDone) return prev
+      return { lessonId: lId, viewed: same ? prev.viewed : {}, quizPassed: same && prev.quizPassed, speakingDone: true }
+    })
+  }, [lId])
 
   /** % từng dạng bài: Chữ Hán/Từ vựng/Ngữ pháp theo số mục đã xem, Luyện nói theo số tình huống xong, Quiz 0/100. */
   const pagePercent = useMemo<PercentMap>(() => {
@@ -281,13 +300,13 @@ export const LessonViewerPage: React.FC = () => {
         const viewed = Math.max(lesson?.sectionProgress?.[sectionType] ?? 0, localViewed[it.kind] ?? 0)
         res[it.kind] = isCompleted ? 100 : toPercent(viewed, pageItemCount(it))
       } else if (it.kind === 'SPEAKING') {
-        res.SPEAKING = toPercent(speakingDoneCount, speakingList.length)
+        res.SPEAKING = speakingDoneLocal ? 100 : toPercent(speakingDoneCount, speakingList.length)
       } else if (it.kind === 'QUIZ') {
         res.QUIZ = isCompleted || quizPassed ? 100 : 0
       }
     }
     return res
-  }, [navItems, lesson?.sectionProgress, localViewed, isCompleted, speakingDoneCount, speakingList.length, quizPassed])
+  }, [navItems, lesson?.sectionProgress, localViewed, isCompleted, speakingDoneCount, speakingList.length, speakingDoneLocal, quizPassed])
 
   // Dạng bài "xong" = đạt 100%
   const effectiveSectionDone = useMemo<SectionDoneMap>(
@@ -724,6 +743,7 @@ export const LessonViewerPage: React.FC = () => {
                   scenario={lesson.speakingScenario || undefined}
                   scenarios={lesson.speakingScenarios}
                   previewMode={isPreview}
+                  onSectionDone={markSpeakingDone}
                   onChatModeChange={setIsSpeakingChatActive}
                 />
               )}

@@ -24,6 +24,7 @@ import {
 } from '@/hooks/useComments'
 import { CommentReplies } from './CommentReplies'
 import { ReportCommentModal } from './ReportCommentModal'
+import { CommentRoleBadge } from './CommentRoleBadge'
 import type {
   CommentItem as CommentItemType,
   CommentReplyItem as CommentReplyItemType,
@@ -195,6 +196,7 @@ export const CommentItem: React.FC<CommentItemProps> = ({
           <span className="text-sm font-bold text-gray-900">
             {comment.user?.fullName ?? `User #${comment.user?.id ?? '?'}`}
           </span>
+          <CommentRoleBadge badge={comment.user?.badge} className="self-center" />
           <span className="text-[11px] text-gray-400">
             {formatRelativeTime(comment.createdAt)}
           </span>
