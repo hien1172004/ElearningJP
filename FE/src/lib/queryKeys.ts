@@ -119,6 +119,8 @@ export const QUERY_KEYS = {
     archived: (lessonId: number) => ['lesson-review', 'archived', lessonId] as const,
     /** Bản giáo viên đã gửi của 1 yêu cầu duyệt (ADMIN xem để duyệt). */
     content: (requestId: number) => ['lesson-review', 'content', requestId] as const,
+    /** Bản gửi so với bản học viên đang học lúc gửi (mục thêm / bỏ / sửa). */
+    changes: (requestId: number) => ['lesson-review', 'changes', requestId] as const,
   },
   /** Khóa sửa khóa học theo phía (V65). */
   courseEditLock: {

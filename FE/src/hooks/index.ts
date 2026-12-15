@@ -32,7 +32,7 @@ export {
   useRejectLessonReview,
   useSaveLessonToLive,
 } from './useLessonReview'
-export { useCourseEditLock, useCourseEditSession, useLessonDraftActions, useArchivedLessonDraft, useLessonReviewRequestContent } from './useCourseEditSession'
+export { useCourseEditLock, useCourseEditSession, useLessonDraftActions, useArchivedLessonDraft, useLessonReviewRequestContent, useLessonReviewRequestChanges } from './useCourseEditSession'
 export { useFormAutosave, type AutosaveSnapshot, type FormAutosave } from './useFormAutosave'
 
 // Đăng nhập bằng Google (GSI idToken + luồng OAuth2 redirect)
