@@ -190,8 +190,8 @@ export const AdminStatsPage: React.FC = () => {
             />
           </ChartCard>
           <ChartCard
-            title="Phân bố chuỗi ngày học (streak)"
-            subtitle="Độ dài streak hiện tại (ngày liên tiếp học từ mới)"
+            title="Phân bố chuỗi ngày học"
+            subtitle="Độ dài streak hiện tại"
           >
             <SimpleBarChart
               data={activity.streakBuckets}
