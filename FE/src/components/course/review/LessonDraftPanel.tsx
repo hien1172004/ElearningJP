@@ -316,26 +316,55 @@ const StatusTag: React.FC<{ status?: LessonSectionDiff['status'] | null; reorder
   </>
 )
 
-/** Đầu modal: so với phiên bản nào, chú giải màu, tên bài đổi. */
-const ChangesSummary: React.FC<{ changes: LessonContentChanges }> = ({ changes }) => (
-  <div className="rounded-lg border border-gray-200 px-3 py-2 space-y-1.5 text-xs text-gray-600">
-    <p>
-      {changes.newLesson
-        ? 'Bài mới — chưa có ở bản học viên lúc gửi, toàn bộ nội dung là mới.'
-        : `So với phiên bản ${changes.baseVersionNo ?? '?'} học viên đang học lúc gửi`
+/** Tóm tắt cấu trúc bài: "3 phần · 12 từ vựng · Quiz 5 câu · 2 hội thoại" (bỏ mục bằng 0). */
+const lessonStructureSummary = (draft: LessonDraftSnapshot): string => {
+  const sections = draft.sections ?? []
+  const count = (pick: (s: LessonSection) => unknown[] | undefined) =>
+    sections.reduce((sum, s) => sum + (pick(s)?.length ?? 0), 0)
+  const questions = draft.quiz?.questions?.length ?? 0
+  const parts = [
+    sections.length > 0 && `${sections.length} phần`,
+    count((s) => s.kanjiItems) > 0 && `${count((s) => s.kanjiItems)} chữ Hán`,
+    count((s) => s.vocabularyItems) > 0 && `${count((s) => s.vocabularyItems)} từ vựng`,
+    count((s) => s.grammarItems) > 0 && `${count((s) => s.grammarItems)} ngữ pháp`,
+    questions > 0 && `Quiz ${questions} câu`,
+    (draft.speaking?.length ?? 0) > 0 && `${draft.speaking?.length} hội thoại`,
+  ]
+  return parts.filter(Boolean).join(' · ')
+}
+
+/** Đầu modal: so với phiên bản nào, chú giải màu, tên bài đổi. Bài mới: banner xanh + tóm tắt cấu trúc thay cho tô từng dòng. */
+const ChangesSummary: React.FC<{ changes: LessonContentChanges; draft: LessonDraftSnapshot }> = ({ changes, draft }) => {
+  if (changes.newLesson) {
+    const structure = lessonStructureSummary(draft)
+    return (
+      <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 space-y-1 text-xs text-emerald-800">
+        <p className="flex flex-wrap items-center gap-2">
+          <Tag color="green" className="rounded-md !m-0">Bài mới</Tag>
+          Chưa có ở bản học viên lúc gửi — toàn bộ nội dung là mới.
+        </p>
+        {structure && <p className="font-medium">{structure}</p>}
+      </div>
+    )
+  }
+  return (
+    <div className="rounded-lg border border-gray-200 px-3 py-2 space-y-1.5 text-xs text-gray-600">
+      <p>
+        {`So với phiên bản ${changes.baseVersionNo ?? '?'} học viên đang học lúc gửi`
           + (changes.basePublishedAt ? ` (duyệt lúc ${formatTime(changes.basePublishedAt)})` : '')
           + (changes.hasChanges ? '.' : ': không có thay đổi.')}
-    </p>
-    {!changes.newLesson && changes.hasChanges && (
-      <div className="flex flex-wrap items-center gap-1.5">
-        {(['ADDED', 'MODIFIED', 'REMOVED'] as const).map((s) => (
-          <span key={s} className={cn('rounded-r px-1.5', DIFF_STYLE[s].row)}>{DIFF_STYLE[s].text}</span>
-        ))}
-      </div>
-    )}
-    {changes.lessonFields.length > 0 && <FieldChanges fields={changes.lessonFields} />}
-  </div>
-)
+      </p>
+      {changes.hasChanges && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(['ADDED', 'MODIFIED', 'REMOVED'] as const).map((s) => (
+            <span key={s} className={cn('rounded-r px-1.5', DIFF_STYLE[s].row)}>{DIFF_STYLE[s].text}</span>
+          ))}
+        </div>
+      )}
+      {changes.lessonFields.length > 0 && <FieldChanges fields={changes.lessonFields} />}
+    </div>
+  )
+}
 
 const LessonSnapshotContent: React.FC<{
   draft: LessonDraftSnapshot
@@ -362,7 +391,7 @@ const LessonSnapshotContent: React.FC<{
   return (
     <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
       <p className="text-xs text-gray-500">{hint}</p>
-      {changes && <ChangesSummary changes={changes} />}
+      {changes && <ChangesSummary changes={changes} draft={draft} />}
       {changesError && <p className="text-xs text-orange-700">Không tải được phần so sánh thay đổi — đang hiện toàn bộ nội dung.</p>}
       {sections.map((s, i) => (
         <SectionBlock key={s.id ?? i} section={s} diff={sectionDiffs.get(s.id)} />
