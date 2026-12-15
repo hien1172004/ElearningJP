@@ -5,7 +5,7 @@ import type { AxiosError } from 'axios'
 import { lessonReviewService } from '@/services'
 import { QUERY_KEYS } from '@/lib/queryKeys'
 import { useAuthStore } from '@/stores/useAuthStore'
-import type { ApiResponse, CourseEditLock, LessonDraftSnapshot } from '@/types'
+import type { ApiResponse, CourseEditLock, LessonContentChanges, LessonDraftSnapshot } from '@/types'
 
 /** Khớp CourseEditLockService.TTL (5 phút) ở BE — gia hạn đều đặn trước khi hết. */
 const HEARTBEAT_MS = 60_000
@@ -198,6 +198,16 @@ export function useLessonReviewRequestContent(requestId: number | null | undefin
     queryFn: async () => (await lessonReviewService.getRequestContent(requestId as number)).data ?? null,
     enabled: enabled && !!requestId,
     staleTime: 5 * 60_000, // bản chụp không đổi
+  })
+}
+
+/** Thay đổi của bản gửi so với bản học viên đang học lúc gửi — tô màu mục thêm / bỏ / sửa (chỉ tải khi mở xem). */
+export function useLessonReviewRequestChanges(requestId: number | null | undefined, enabled: boolean) {
+  return useQuery<LessonContentChanges | null>({
+    queryKey: QUERY_KEYS.lessonReview.changes(requestId ?? 0),
+    queryFn: async () => (await lessonReviewService.getRequestChanges(requestId as number)).data ?? null,
+    enabled: enabled && !!requestId,
+    staleTime: 5 * 60_000, // so với bản lúc gửi → không đổi theo thời gian
   })
 }
 

@@ -1,4 +1,4 @@
-import type { CourseReviewStatus, ReviewRequestStatus } from './courseReview.types'
+import type { ChangeStatus, CourseReviewStatus, ReviewRequestStatus } from './courseReview.types'
 import type { LessonSection } from './course.types'
 
 /** Trạng thái duyệt của 1 bài (ADMIN / giáo viên được giao) — BE: LessonReviewStateResponse. */
@@ -50,6 +50,52 @@ export interface LessonDraftSnapshot {
     questions?: { id?: number | null; questionText?: string | null; questionType?: string | null }[]
   } | null
   speaking?: { scenarioId?: number | null; title?: string | null }[]
+}
+
+/** Một trường đổi giá trị; structural = không hiển thị được dạng chữ (chỉ báo "có thay đổi"). */
+export interface LessonFieldChange {
+  field: string
+  oldValue?: string | null
+  newValue?: string | null
+  structural: boolean
+}
+
+/** Mục thêm / bỏ / sửa. id = id mục (câu quiz); riêng luyện nói là scenarioId. */
+export interface LessonItemDiff {
+  id?: number | null
+  status: ChangeStatus
+  label?: string | null
+  fields: LessonFieldChange[]
+}
+
+export interface LessonSectionDiff {
+  sectionId: number
+  sectionType: LessonSection['sectionType']
+  title?: string | null
+  status: ChangeStatus
+  fields: LessonFieldChange[]
+  items: LessonItemDiff[]
+  reordered: boolean
+}
+
+/**
+ * Bản gửi duyệt so với bản học viên đang học lúc gửi — BE: LessonContentChangesResponse.
+ * Chỉ liệt kê phần có thay đổi: section / mục không có ở đây là không đổi.
+ */
+export interface LessonContentChanges {
+  baseVersionNo?: number | null
+  basePublishedAt?: string | null
+  newLesson: boolean
+  hasChanges: boolean
+  lessonFields: LessonFieldChange[]
+  sections: LessonSectionDiff[]
+  quiz?: {
+    status: ChangeStatus
+    fields: LessonFieldChange[]
+    questions: LessonItemDiff[]
+    reordered: boolean
+  } | null
+  speaking: LessonItemDiff[]
 }
 
 /** Một lượt gửi 1 bài lên duyệt — BE: LessonReviewRequestResponse. */

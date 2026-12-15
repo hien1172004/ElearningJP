@@ -64,6 +64,8 @@ public final class ApiPaths {
         public static final String REJECT = "/{requestId}/reject";
         /** Bản chụp nội dung bài lúc giáo viên gửi (ADMIN xem để duyệt — V65). */
         public static final String CONTENT = "/{requestId}/content";
+        /** Bản gửi so với bản học viên đang học lúc gửi: mục thêm / bỏ / sửa và trường đổi. */
+        public static final String CHANGES = "/{requestId}/changes";
     }
 
     public static final class Lesson {

@@ -4,6 +4,7 @@ import com.jp.elearningjp.dto.request.curriculum.LessonReviewSubmitRequest;
 import com.jp.elearningjp.dto.response.curriculum.LessonReviewSubmitResponse;
 import com.jp.elearningjp.exception.GlobalExceptionHandle;
 import com.jp.elearningjp.service.curriculum.LessonReviewService;
+import com.jp.elearningjp.service.curriculum.snapshot.LessonReviewChangesService;
 import com.jp.elearningjp.shared.enums.ReviewRequestStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,13 +33,24 @@ class LessonReviewRoutingTest {
 
     private MockMvc mockMvc;
     private LessonReviewService service;
+    private LessonReviewChangesService changesService;
 
     @BeforeEach
     void setup() {
         service = mock(LessonReviewService.class);
-        mockMvc = MockMvcBuilders.standaloneSetup(new LessonReviewController(service))
+        changesService = mock(LessonReviewChangesService.class);
+        mockMvc = MockMvcBuilders.standaloneSetup(new LessonReviewController(service, changesService))
                 .setControllerAdvice(new GlobalExceptionHandle())
                 .build();
+    }
+
+    @Test
+    void requestContent_and_changes_mapped() throws Exception {
+        mockMvc.perform(get("/api/v1/lesson-review-requests/7/content")).andExpect(status().isOk());
+        verify(service).getRequestContent(7L);
+
+        mockMvc.perform(get("/api/v1/lesson-review-requests/7/changes")).andExpect(status().isOk());
+        verify(changesService).getRequestChanges(7L);
     }
 
     @Test
