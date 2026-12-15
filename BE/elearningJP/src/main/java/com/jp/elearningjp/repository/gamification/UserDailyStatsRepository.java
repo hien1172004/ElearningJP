@@ -470,4 +470,42 @@ public interface UserDailyStatsRepository extends JpaRepository<UserDailyStats, 
                    OR s.lookups > 0 OR s.new_items_learned > 0 OR s.xp_earned > 0)
             """, nativeQuery = true)
     List<Object[]> aggregateActivityPeriods(LocalDate prevFrom, LocalDate from, LocalDate to);
+
+    /**
+     * Phân bố streak HIỆN TẠI của mọi user (chưa xóa) — cùng định nghĩa với trang tiến độ
+     * ({@link StreakService#computeCurrentStreakFromDesc}): chuỗi ngày liên tiếp có
+     * {@code new_items_learned > 0}, còn "sống" nếu kết thúc ở hôm nay hoặc hôm qua.
+     *
+     * <p>Trả về [bucket, số user] với bucket 1 = 1–2 ngày, 2 = 3–6, 3 = 7–29, 4 = 30+.
+     * User không có streak không có trong kết quả — service tự suy ra nhóm 0.</p>
+     *
+     * <p>"Gaps and islands" theo từng user: cùng {@code stat_date - row_number()} thì
+     * cùng một chuỗi. Chỉ giữ chuỗi có ngày cuối {@code >= :yesterday} (mỗi user tối đa 1).
+     * Cửa sổ quét {@code [:minDate, :today]} chỉ cần 31 ngày ({@code minDate = today - 30}):
+     * chuỗi dài hơn vẫn đủ 30 ngày trong cửa sổ nên vẫn rơi đúng nhóm 30+.</p>
+     */
+    @Query(value = """
+            SELECT CASE WHEN s.len < 3 THEN 1
+                        WHEN s.len < 7 THEN 2
+                        WHEN s.len < 30 THEN 3
+                        ELSE 4 END AS bucket,
+                   COUNT(*)
+            FROM (
+                SELECT COUNT(*) AS len
+                FROM (
+                    SELECT d.user_id,
+                           d.stat_date,
+                           d.stat_date
+                           - CAST(ROW_NUMBER() OVER (PARTITION BY d.user_id ORDER BY d.stat_date) AS INT) AS grp
+                    FROM user_daily_stats d
+                    JOIN users u ON u.id = d.user_id AND u.deleted = false
+                    WHERE d.new_items_learned > 0
+                      AND d.stat_date BETWEEN :minDate AND :today
+                ) island
+                GROUP BY island.user_id, island.grp
+                HAVING MAX(island.stat_date) >= :yesterday
+            ) s
+            GROUP BY bucket
+            """, nativeQuery = true)
+    List<Object[]> countCurrentStreakBuckets(LocalDate minDate, LocalDate yesterday, LocalDate today);
 }

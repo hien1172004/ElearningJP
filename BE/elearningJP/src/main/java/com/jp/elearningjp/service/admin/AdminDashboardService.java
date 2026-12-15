@@ -4,7 +4,6 @@ import com.jp.elearningjp.dto.response.admin.AdminDashboardOverviewResponse;
 import com.jp.elearningjp.dto.response.admin.AdminDashboardOverviewResponse.*;
 import com.jp.elearningjp.repository.exam.ExamAttemptRepository;
 import com.jp.elearningjp.repository.gamification.UserDailyStatsRepository;
-import com.jp.elearningjp.repository.gamification.UserGamificationRepository;
 import com.jp.elearningjp.repository.user.UserRepository;
 import com.jp.elearningjp.shared.enums.JlptLevel;
 import lombok.AccessLevel;
@@ -33,12 +32,14 @@ public class AdminDashboardService {
     static final int MIN_DAYS = 1;
     static final int MAX_DAYS = 90;
 
-    /** Nhãn nhóm streak theo thứ tự bucket 0..4 (bucket 1..4 khớp query countActiveStreakBuckets). */
+    /** Nhãn nhóm streak theo thứ tự bucket 0..4 (bucket 1..4 khớp query countCurrentStreakBuckets). */
     static final List<String> STREAK_LABELS = List.of("0", "1–2", "3–6", "7–29", "30+");
+
+    /** Số ngày quét ngược khi phân nhóm streak: chuỗi >= 30 ngày đã đủ xếp vào nhóm 30+. */
+    static final int STREAK_SCAN_DAYS = 30;
 
     UserRepository userRepository;
     UserDailyStatsRepository userDailyStatsRepository;
-    UserGamificationRepository userGamificationRepository;
     ExamAttemptRepository examAttemptRepository;
     Clock clock;
 
@@ -86,7 +87,7 @@ public class AdminDashboardService {
                 .studySecondsInRange(toLong(periods[2]))
                 .studySecondsPrevious(toLong(periods[3]))
                 .goalMetCount(goalMet)
-                .streakBuckets(buildStreakBuckets(users.getTotal(), today.minusDays(1)))
+                .streakBuckets(buildStreakBuckets(users.getTotal(), today))
                 .build();
 
         return AdminDashboardOverviewResponse.builder()
@@ -119,9 +120,16 @@ public class AdminDashboardService {
                 .build();
     }
 
-    private List<StreakBucket> buildStreakBuckets(long totalUsers, LocalDate yesterday) {
+    /**
+     * Phân bố streak hiện tại, tính từ {@code user_daily_stats} (nguồn sự thật) —
+     * khớp số streak người học thấy ở trang tiến độ, không dùng cột cache
+     * {@code user_gamification.current_streak}.
+     */
+    private List<StreakBucket> buildStreakBuckets(long totalUsers, LocalDate today) {
         long[] counts = new long[STREAK_LABELS.size()];
-        for (Object[] row : userGamificationRepository.countActiveStreakBuckets(yesterday)) {
+        List<Object[]> rows = userDailyStatsRepository.countCurrentStreakBuckets(
+                today.minusDays(STREAK_SCAN_DAYS), today.minusDays(1), today);
+        for (Object[] row : rows) {
             int bucket = (int) toLong(row[0]);
             if (bucket >= 1 && bucket < counts.length) counts[bucket] = toLong(row[1]);
         }
