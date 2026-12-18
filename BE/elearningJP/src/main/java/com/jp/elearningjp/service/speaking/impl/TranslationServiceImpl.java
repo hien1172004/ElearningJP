@@ -16,12 +16,20 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 @RequiredArgsConstructor
@@ -34,12 +42,28 @@ public class TranslationServiceImpl implements TranslationService {
     @Value("${gemini.api-key:}")
     private String geminiApiKey;
 
-    @Value("${gemini.model:gemini-3.5-flash}")
+    @Value("${gemini.model:gemini-3.1-flash-lite}")
     private String geminiModel;
+
+    private record PreferredSelection(String model, long expiresAtMs) {}
+
+    private static final long COOLDOWN_MS = 120_000L;
+    private static final long PREFERRED_TTL_MS = 300_000L;
+    private static final List<String> DEFAULT_TRANSLATION_MODELS = List.of(
+            "gemini-3.1-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest"
+    );
 
     private RestClient restClient;
 
-    private final java.util.Map<String, String> translationCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, String> translationCache = new ConcurrentHashMap<>();
+    private final Set<String> deadModels = ConcurrentHashMap.newKeySet();
+    private final Set<String> noMinimalThinkingModels = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> cooldownUntilMs = new ConcurrentHashMap<>();
+    private final AtomicReference<PreferredSelection> preferredModel = new AtomicReference<>();
 
     @PostConstruct
     public void init() {
@@ -113,57 +137,98 @@ public class TranslationServiceImpl implements TranslationService {
             return cached;
         }
 
-        // 1. Dùng Gemini LLM với multi-model fallback để dịch chuẩn xác sang tiếng Việt
-        if (geminiApiKey != null && !geminiApiKey.isBlank()) {
-            List<String> modelsToTry = List.of("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash");
+        // 1. Dùng Gemini LLM với multi-model fallback (loại model 404, cooldown model 503/504) để dịch chuẩn xác sang tiếng Việt
+        String trimmedApiKey = geminiApiKey != null ? geminiApiKey.trim() : "";
+        if (!trimmedApiKey.isEmpty()) {
+            List<String> modelsToTry = getCandidateModels();
             String prompt = "Dịch câu tiếng Nhật sau sang tiếng Việt tự nhiên và chuẩn xác. Chỉ trả về duy nhất 1 câu dịch tiếng Việt, tuyệt đối không có giải thích hay chú thích: " + key;
 
             for (String currentModel : modelsToTry) {
-                try {
-                    java.net.URI geminiUri = java.net.URI.create("https://generativelanguage.googleapis.com/v1beta/models/" + currentModel + ":generateContent?key=" + geminiApiKey);
+                boolean useMinimalThinking = !noMinimalThinkingModels.contains(currentModel)
+                        && !currentModel.toLowerCase(Locale.ROOT).contains("lite");
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        java.net.URI geminiUri = java.net.URI.create("https://generativelanguage.googleapis.com/v1beta/models/" + currentModel + ":generateContent?key=" + trimmedApiKey);
 
-                    Map<String, Object> body = Map.of(
-                            "contents", java.util.List.of(
-                                    Map.of("parts", java.util.List.of(Map.of("text", prompt)))
-                            ),
-                            "generationConfig", Map.of(
-                                    "temperature", 0.1,
-                                    "maxOutputTokens", 120
-                            )
-                    );
+                        Map<String, Object> genConfig = new HashMap<>();
+                        genConfig.put("temperature", 0.1);
+                        genConfig.put("maxOutputTokens", 256);
+                        if (useMinimalThinking) {
+                            genConfig.put("thinkingConfig", Map.of("thinkingLevel", "MINIMAL"));
+                        }
 
-                    String geminiResponse = restClient.post()
-                            .uri(geminiUri)
-                            .header("Content-Type", "application/json")
-                            .body(body)
-                            .retrieve()
-                            .body(String.class);
+                        Map<String, Object> body = Map.of(
+                                "contents", List.of(
+                                        Map.of("parts", List.of(Map.of("text", prompt)))
+                                ),
+                                "generationConfig", genConfig
+                        );
 
-                    if (geminiResponse != null) {
-                        JsonNode root = objectMapper.readTree(geminiResponse);
-                        JsonNode candidate = root.path("candidates").path(0);
-                        JsonNode parts = candidate.path("content").path("parts");
-                        if (parts.isArray() && parts.size() > 0) {
-                            for (JsonNode part : parts) {
-                                if (part.has("text")) {
-                                    String rawText = part.path("text").asText().trim();
-                                    if (!rawText.isBlank()) {
-                                        String[] lines = rawText.split("\n");
-                                        for (String line : lines) {
-                                            String clean = line.replaceAll("^[\"“*\\-\\s>]+|[\"”*\\-\\s]+$", "").trim();
-                                            if (!clean.isEmpty() && !clean.equalsIgnoreCase(key)) {
-                                                translationCache.put(key, clean);
-                                                log.info("Dịch thành công qua model {}: '{}' -> '{}'", currentModel, key, clean);
-                                                return clean;
+                        String geminiResponse = restClient.post()
+                                .uri(geminiUri)
+                                .header("Content-Type", "application/json")
+                                .body(body)
+                                .retrieve()
+                                .body(String.class);
+
+                        if (geminiResponse != null) {
+                            JsonNode root = objectMapper.readTree(geminiResponse);
+                            JsonNode candidate = root.path("candidates").path(0);
+                            JsonNode parts = candidate.path("content").path("parts");
+                            if (parts.isArray() && parts.size() > 0) {
+                                for (JsonNode part : parts) {
+                                    if (part.path("thought").asBoolean(false)) {
+                                        continue;
+                                    }
+                                    if (part.has("text")) {
+                                        String rawText = part.path("text").asText().trim();
+                                        if (!rawText.isBlank()) {
+                                            String[] lines = rawText.split("\n");
+                                            for (String line : lines) {
+                                                String clean = line.replaceAll("^[\"“*\\-\\s>]+|[\"”*\\-\\s]+$", "").trim();
+                                                if (!clean.isEmpty() && !clean.equalsIgnoreCase(key)) {
+                                                    preferredModel.set(new PreferredSelection(currentModel, System.currentTimeMillis() + PREFERRED_TTL_MS));
+                                                    cooldownUntilMs.remove(currentModel);
+                                                    translationCache.put(key, clean);
+                                                    log.info("Dịch thành công qua model {}: '{}' -> '{}'", currentModel, key, clean);
+                                                    return clean;
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+                        break;
+                    } catch (HttpClientErrorException.NotFound e) {
+                        deadModels.add(currentModel);
+                        clearPreferredIfMatches(currentModel);
+                        log.warn("Gemini model {} translation 404 — skipping permanently.", currentModel);
+                        break;
+                    } catch (HttpClientErrorException.BadRequest e) {
+                        String respBody = e.getResponseBodyAsString();
+                        String lower = (respBody != null && !respBody.isBlank() ? respBody : String.valueOf(e.getMessage())).toLowerCase(Locale.ROOT);
+                        if (useMinimalThinking && attempt == 0 && lower.contains("thinking")) {
+                            noMinimalThinkingModels.add(currentModel);
+                            useMinimalThinking = false;
+                            continue;
+                        }
+                        log.warn("Gemini model {} translation 400 error: {}", currentModel, e.getMessage());
+                        break;
+                    } catch (Exception e) {
+                        if (e instanceof HttpStatusCodeException statusEx) {
+                            int code = statusEx.getStatusCode().value();
+                            if (code == 429 || code == 503 || code == 504 || code == 500 || code == 502) {
+                                cooldownUntilMs.put(currentModel, System.currentTimeMillis() + COOLDOWN_MS);
+                                clearPreferredIfMatches(currentModel);
+                            }
+                        } else if (e.getMessage() != null && e.getMessage().toLowerCase(Locale.ROOT).contains("timed out")) {
+                            cooldownUntilMs.put(currentModel, System.currentTimeMillis() + COOLDOWN_MS);
+                            clearPreferredIfMatches(currentModel);
+                        }
+                        log.warn("Gemini model {} translation error: {}", currentModel, e.getMessage());
+                        break;
                     }
-                } catch (Exception e) {
-                    log.warn("Gemini model {} translation error: {}", currentModel, e.getMessage());
                 }
             }
         }
@@ -175,6 +240,60 @@ public class TranslationServiceImpl implements TranslationService {
         }
 
         return "Không có bản dịch tiếng Việt.";
+    }
+
+    private void clearPreferredIfMatches(String modelName) {
+        PreferredSelection current = preferredModel.get();
+        if (current != null && modelName.equals(current.model())) {
+            preferredModel.compareAndSet(current, null);
+        }
+    }
+
+    private List<String> getCandidateModels() {
+        long nowMs = System.currentTimeMillis();
+        List<String> result = new ArrayList<>();
+        PreferredSelection prefSel = preferredModel.get();
+        if (prefSel != null) {
+            if (prefSel.expiresAtMs() > nowMs && isModelAvailable(prefSel.model(), nowMs)) {
+                result.add(prefSel.model());
+            } else if (prefSel.expiresAtMs() <= nowMs) {
+                preferredModel.compareAndSet(prefSel, null);
+            }
+        }
+        String configured = (geminiModel != null && !geminiModel.isBlank()) ? geminiModel.trim() : null;
+        if (isModelAvailable(configured, nowMs) && !result.contains(configured)) {
+            result.add(configured);
+        }
+        for (String m : DEFAULT_TRANSLATION_MODELS) {
+            if (isModelAvailable(m, nowMs) && !result.contains(m)) {
+                result.add(m);
+            }
+        }
+        if (result.isEmpty()) {
+            if (configured != null && !deadModels.contains(configured)) {
+                result.add(configured);
+            }
+            for (String m : DEFAULT_TRANSLATION_MODELS) {
+                if (!deadModels.contains(m) && !result.contains(m)) {
+                    result.add(m);
+                }
+            }
+        }
+        return result;
+    }
+
+    private boolean isModelAvailable(String modelName, long nowMs) {
+        if (modelName == null || modelName.isBlank() || deadModels.contains(modelName)) {
+            return false;
+        }
+        Long until = cooldownUntilMs.get(modelName);
+        if (until != null) {
+            if (until > nowMs) {
+                return false;
+            }
+            cooldownUntilMs.remove(modelName, until);
+        }
+        return true;
     }
 
     @Override

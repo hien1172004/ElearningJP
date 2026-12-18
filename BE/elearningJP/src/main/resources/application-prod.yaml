@@ -97,4 +97,4 @@ management:
 
 gemini:
   api-key: ${GEMINI_API_KEY:}
-  model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+  model: ${GEMINI_MODEL:gemini-3.1-flash-lite}

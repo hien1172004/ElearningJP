@@ -34,10 +34,13 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.jp.elearningjp.service.curriculum.snapshot.PublishedLessonResolver;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -62,16 +65,25 @@ public class LessonSpeakingService {
     @Value("${gemini.api-key:}")
     private String geminiApiKey = "";
 
-    @Value("${gemini.model:gemini-3.5-flash-lite}")
-    private String geminiModel = "gemini-3.5-flash-lite";
+    @Value("${gemini.model:gemini-3.1-flash-lite}")
+    private String geminiModel = "gemini-3.1-flash-lite";
 
-    private final RestClient restClient = RestClient.builder().build();
+    private final RestClient restClient = buildGeminiRestClient();
+
+    private static RestClient buildGeminiRestClient() {
+        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
+                new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(java.time.Duration.ofSeconds(5));
+        factory.setReadTimeout(java.time.Duration.ofSeconds(20));
+        return RestClient.builder().requestFactory(factory).build();
+    }
 
     private static final List<String> FALLBACK_MODELS = List.of(
+            "gemini-3.1-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.1-flash-lite-preview",
             "gemini-3.5-flash-lite",
-            "gemini-2.5-flash",
-            "gemini-3.5-flash",
-            "gemini-2.0-flash"
+            "gemini-flash-lite-latest"
     );
 
     /**
@@ -346,7 +358,8 @@ public class LessonSpeakingService {
                 }
                 """.formatted(lessonTitle, level, vocabStr, grammarStr);
 
-        if (geminiApiKey != null && !geminiApiKey.isBlank()) {
+        String trimmedApiKey = geminiApiKey != null ? geminiApiKey.trim() : "";
+        if (!trimmedApiKey.isEmpty()) {
             List<String> models = new ArrayList<>();
             if (geminiModel != null && !geminiModel.isBlank()) {
                 models.add(geminiModel.trim());
@@ -357,33 +370,70 @@ public class LessonSpeakingService {
 
             Map<String, Object> part = Map.of("text", promptText);
             Map<String, Object> content = Map.of("role", "user", "parts", List.of(part));
-            Map<String, Object> body = Map.of("contents", List.of(content));
 
             for (String currentModel : models) {
-                try {
-                    String url = "https://generativelanguage.googleapis.com/v1beta/models/" + currentModel + ":generateContent?key=" + geminiApiKey;
-                    String raw = restClient.post()
-                            .uri(url)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(body)
-                            .retrieve()
-                            .body(String.class);
+                boolean useMinimalThinking = !currentModel.toLowerCase(Locale.ROOT).contains("lite");
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        Map<String, Object> genConfig = new HashMap<>();
+                        genConfig.put("response_mime_type", "application/json");
+                        genConfig.put("temperature", 0.7);
+                        genConfig.put("max_output_tokens", 2048);
+                        if (useMinimalThinking) {
+                            genConfig.put("thinkingConfig", Map.of("thinkingLevel", "MINIMAL"));
+                        }
+                        Map<String, Object> body = Map.of(
+                                "contents", List.of(content),
+                                "generationConfig", genConfig
+                        );
 
-                    if (raw != null) {
-                        JsonNode root = objectMapper.readTree(raw);
-                        JsonNode candidates = root.path("candidates");
-                        if (candidates.isArray() && !candidates.isEmpty()) {
-                            JsonNode parts = candidates.get(0).path("content").path("parts");
-                            if (parts.isArray() && !parts.isEmpty()) {
-                                String text = parts.get(0).path("text").asText();
-                                Matcher matcher = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```").matcher(text);
-                                String jsonStr = matcher.find() ? matcher.group(1).trim() : text.trim();
-                                return objectMapper.readTree(jsonStr);
+                        String url = "https://generativelanguage.googleapis.com/v1beta/models/" + currentModel + ":generateContent?key=" + trimmedApiKey;
+                        String raw = restClient.post()
+                                .uri(url)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .body(body)
+                                .retrieve()
+                                .body(String.class);
+
+                        if (raw != null) {
+                            JsonNode root = objectMapper.readTree(raw);
+                            JsonNode candidates = root.path("candidates");
+                            if (candidates.isArray() && !candidates.isEmpty()) {
+                                JsonNode parts = candidates.get(0).path("content").path("parts");
+                                if (parts.isArray() && !parts.isEmpty()) {
+                                    StringBuilder textBuilder = new StringBuilder();
+                                    for (JsonNode p : parts) {
+                                        if (p.path("thought").asBoolean(false)) {
+                                            continue;
+                                        }
+                                        String piece = p.path("text").asText("");
+                                        if (!piece.isBlank()) {
+                                            textBuilder.append(piece);
+                                        }
+                                    }
+                                    String text = textBuilder.toString();
+                                    if (!text.isBlank()) {
+                                        Matcher matcher = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```").matcher(text);
+                                        String jsonStr = matcher.find() ? matcher.group(1).trim() : text.trim();
+                                        return objectMapper.readTree(jsonStr);
+                                    }
+                                }
                             }
                         }
+                        break;
+                    } catch (HttpClientErrorException.BadRequest e) {
+                        String respBody = e.getResponseBodyAsString();
+                        String lower = (respBody != null && !respBody.isBlank() ? respBody : String.valueOf(e.getMessage())).toLowerCase(Locale.ROOT);
+                        if (useMinimalThinking && attempt == 0 && lower.contains("thinking")) {
+                            useMinimalThinking = false;
+                            continue;
+                        }
+                        log.warn("Gemini model {} returned 400 during scenario generation: {}. Trying fallback...", currentModel, e.getMessage());
+                        break;
+                    } catch (Exception e) {
+                        log.warn("Gemini model {} failed during scenario generation: {}. Trying fallback...", currentModel, e.getMessage());
+                        break;
                     }
-                } catch (Exception e) {
-                    log.warn("Gemini model {} failed during scenario generation: {}. Trying fallback...", currentModel, e.getMessage());
                 }
             }
         }

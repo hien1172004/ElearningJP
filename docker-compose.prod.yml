@@ -58,7 +58,7 @@ services:
       PORT: 7860
       TZ: ${APP_TIMEZONE:-Asia/Ho_Chi_Minh}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
       GEMINI_EXAM_MODEL: ${GEMINI_EXAM_MODEL:-}
       GEMINI_LITE_MODEL: ${GEMINI_LITE_MODEL:-}
       JWT_SIGNER_KEY: ${JWT_SIGNER_KEY:?JWT_SIGNER_KEY is required}
@@ -103,7 +103,7 @@ services:
       CLOUD_API_KEY: ${CLOUD_API_KEY:-}
       CLOUD_API_SECRET: ${CLOUD_API_SECRET:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:-}
       PAYOS_API_KEY: ${PAYOS_API_KEY:-}
