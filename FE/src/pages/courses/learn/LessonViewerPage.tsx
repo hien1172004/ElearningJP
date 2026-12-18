@@ -416,6 +416,11 @@ export const LessonViewerPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lockedMap, navItems])
 
+  // Đổi dạng bài (Tiếp/Quay lại/chọn ở sidebar) hoặc đổi bài → cuộn lên đầu để thấy nội dung mới từ đầu
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [pageIdx, lId])
+
   // ---------- Error / loading states ----------
   if (isLoading) return <LoadingState message="Đang tải bài học..." fullHeight />
 
