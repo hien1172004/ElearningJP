@@ -25,23 +25,9 @@ export const axiosClient = axios.create({
 // ============================================================================
 // Request interceptor
 // ============================================================================
-axiosClient.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
-    const token = storage.getAccessToken()
-    if (token && config.headers) {
-      config.headers.Authorization = `Bearer ${token}`
-    }
-    return config
-  },
-  (error) => Promise.reject(error),
-)
-
-// ============================================================================
-// Response interceptor: auto refresh on 401
-// ============================================================================
-
 const AUTH_ENDPOINTS = [
   '/auth/login',
+  '/auth/google',
   '/auth/register',
   '/auth/logout',
   '/auth/refresh',
@@ -54,6 +40,24 @@ function isAuthEndpoint(url?: string): boolean {
   if (!url) return false
   return AUTH_ENDPOINTS.some((p) => url.includes(p))
 }
+
+axiosClient.interceptors.request.use(
+  (config: InternalAxiosRequestConfig) => {
+    const token = storage.getAccessToken()
+    // Không gắn Bearer token lên public /auth/* (đặc biệt /auth/refresh):
+    // nếu token đã hết hạn, Spring Security BearerTokenAuthenticationFilter sẽ chặn 401
+    // trước khi controller refresh kịp chạy.
+    if (token && config.headers && !isAuthEndpoint(config.url)) {
+      config.headers.Authorization = `Bearer ${token}`
+    }
+    return config
+  },
+  (error) => Promise.reject(error),
+)
+
+// ============================================================================
+// Response interceptor: auto refresh on 401
+// ============================================================================
 
 /** Xoá phiên + mở modal đăng nhập, giữ lại trang hiện tại để quay về sau khi đăng nhập. */
 function expireSession(reason: 'expired' | 'refresh_failed') {

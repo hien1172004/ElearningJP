@@ -19,6 +19,18 @@
         reverse_proxy backend:8080
     }
 
+    # Ảnh & audio trích xuất đề thi: Caddy serve trực tiếp từ volume dùng chung với AI
+    # Dùng 2 handle_path đơn đường dẫn dài hơn /ai/* để Caddy v2 sortRoutes luôn ưu tiên trước handle_path /ai/*
+    handle_path /ai/static/extracted_images/* {
+        root * /srv/ai_static/extracted_images
+        file_server
+    }
+
+    handle_path /ai/static/extracted_audio/* {
+        root * /srv/ai_static/extracted_audio
+        file_server
+    }
+
     # AI Service (cắt prefix /ai trước khi chuyển vào FastAPI)
     handle_path /ai/* {
         reverse_proxy ai:7860

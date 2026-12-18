@@ -156,6 +156,8 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+      - ai_extracted_images:/srv/ai_static/extracted_images:ro
+      - ai_extracted_audio:/srv/ai_static/extracted_audio:ro
     depends_on:
       - frontend
       - backend

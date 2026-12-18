@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import concurrent.futures
 import hashlib
@@ -5,7 +6,10 @@ import logging
 import os
 import re
 import json
-from typing import Optional, Any, List, Dict, Union
+import threading
+import time
+import uuid
+from typing import Optional, Any, List, Dict, Union, Callable
 from fastapi import FastAPI, File, UploadFile, Query, HTTPException, Body, Response, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -98,6 +102,128 @@ app.mount("/static/extracted_images", StaticFiles(directory=str(EXTRACTED_IMAGES
 EXTRACTED_AUDIO_DIR = Path(__file__).resolve().parent.parent / "extracted_audio"
 os.makedirs(EXTRACTED_AUDIO_DIR, exist_ok=True)
 app.mount("/static/extracted_audio", StaticFiles(directory=str(EXTRACTED_AUDIO_DIR)), name="extracted_audio")
+
+LISTENING_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "exam_extractions"
+os.makedirs(LISTENING_CACHE_DIR, exist_ok=True)
+
+# Store theo dõi các job trích xuất đề thi chạy nền (chống timeout 100s của proxy/Cloudflare)
+# Dùng ThreadPoolExecutor giới hạn max_workers=2 để vừa không chặn event loop (static/health luôn mượt),
+# vừa tránh tràn RAM nếu nhiều request Faster-Whisper gửi đồng thời.
+_EXTRACT_JOBS: Dict[str, Dict[str, Any]] = {}
+_EXTRACT_JOBS_LOCK = threading.Lock()
+_EXTRACT_JOB_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="jlpt-extract")
+_EXTRACT_JOB_TTL_SECONDS = 3600.0
+_EXTRACT_JOB_MAX_ENTRIES = 50
+
+
+def _cleanup_extract_jobs_locked(now: float) -> None:
+    expired = [
+        jid for jid, info in _EXTRACT_JOBS.items()
+        if info.get("status") in {"completed", "failed"}
+        and (now - float(info.get("updated_at", now))) > _EXTRACT_JOB_TTL_SECONDS
+    ]
+    for jid in expired:
+        _EXTRACT_JOBS.pop(jid, None)
+    if len(_EXTRACT_JOBS) > _EXTRACT_JOB_MAX_ENTRIES:
+        finished = sorted(
+            (
+                (float(info.get("updated_at", 0.0)), jid)
+                for jid, info in _EXTRACT_JOBS.items()
+                if info.get("status") in {"completed", "failed"}
+            )
+        )
+        for _, jid in finished[: max(0, len(_EXTRACT_JOBS) - _EXTRACT_JOB_MAX_ENTRIES)]:
+            _EXTRACT_JOBS.pop(jid, None)
+
+
+def _compute_listening_cache_key(
+    jlpt_level: str,
+    audio_bytes: Optional[bytes],
+    pdf_inputs: list[tuple[str, bytes]],
+    answer_bytes: bytes,
+) -> str:
+    h = hashlib.sha256()
+    h.update(b"listening_cache_v1|")
+    h.update((jlpt_level or "").upper().encode("utf-8"))
+    h.update(b"|audio:")
+    if audio_bytes:
+        h.update(hashlib.sha256(audio_bytes).hexdigest().encode("ascii"))
+    h.update(b"|pdfs:")
+    for fname, pbytes in pdf_inputs:
+        h.update((fname or "").encode("utf-8"))
+        h.update(b":")
+        h.update(hashlib.sha256(pbytes).hexdigest().encode("ascii"))
+        h.update(b";")
+    h.update(b"|ans:")
+    if answer_bytes:
+        h.update(hashlib.sha256(answer_bytes).hexdigest().encode("ascii"))
+    return h.hexdigest()[:32]
+
+
+def _cached_listening_assets_valid(payload: dict) -> bool:
+    """Đảm bảo mọi file audio/ảnh tham chiếu trong cache vẫn tồn tại trên đĩa và khớp base URL hiện tại."""
+    cur_audio_base = audio_base_url().rstrip("/") + "/"
+    cur_img_base = image_base_url().rstrip("/") + "/"
+
+    def _check_url(url: Optional[str], expected_base: str, base_dir: Path) -> bool:
+        if not url:
+            return True
+        if not isinstance(url, str):
+            return False
+        if not url.startswith(expected_base):
+            return False
+        rel_name = url[len(expected_base):]
+        if not rel_name or "/" in rel_name or "\\" in rel_name or ".." in rel_name:
+            return False
+        return (base_dir / rel_name).is_file()
+
+    if not _check_url(payload.get("audio_url"), cur_audio_base, EXTRACTED_AUDIO_DIR):
+        return False
+    questions = payload.get("questions")
+    if not isinstance(questions, list) or not questions:
+        return False
+    for q in questions:
+        if not isinstance(q, dict):
+            return False
+        if not _check_url(q.get("audio_url"), cur_audio_base, EXTRACTED_AUDIO_DIR):
+            return False
+        if not _check_url(q.get("image_url"), cur_img_base, EXTRACTED_IMAGES_DIR):
+            return False
+        for opt in q.get("options") or []:
+            if isinstance(opt, dict) and not _check_url(opt.get("option_image_url"), cur_img_base, EXTRACTED_IMAGES_DIR):
+                return False
+    return True
+
+
+def _load_listening_cache(cache_key: str) -> Optional[dict]:
+    cache_path = LISTENING_CACHE_DIR / f"listening_{cache_key}.json"
+    if not cache_path.is_file():
+        return None
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and _cached_listening_assets_valid(data):
+            return data
+    except Exception as e:
+        logger.warning(f"Không đọc được cache listening {cache_path.name}: {e}")
+    return None
+
+
+def _save_listening_cache(cache_key: str, payload: dict) -> None:
+    if not payload.get("questions"):
+        return
+    cache_path = LISTENING_CACHE_DIR / f"listening_{cache_key}.json"
+    tmp_path = LISTENING_CACHE_DIR / f"listening_{cache_key}.{uuid.uuid4().hex[:6]}.tmp"
+    try:
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, cache_path)
+        logger.info(f"💾 [LISTENING-CACHE] Đã lưu cache trích xuất đề nghe: {cache_path.name}")
+    except Exception as e:
+        logger.warning(f"Không thể lưu cache listening: {e}")
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
 
 
 @app.on_event("startup")
@@ -374,27 +500,30 @@ try:
     from .exam.pdf_extractor import PDFExtractor
     from .exam.audio_processor import AudioProcessor
     from .exam.gemini_parser import GeminiExamParser, get_gemini_parser
-    from .exam.public_urls import image_base_url, audio_url
+    from .exam.public_urls import image_base_url, audio_base_url, audio_url
 except ImportError:
     try:
         from src.exam.schemas import ExamExtractedResponse
         from src.exam.pdf_extractor import PDFExtractor
         from src.exam.audio_processor import AudioProcessor
         from src.exam.gemini_parser import GeminiExamParser, get_gemini_parser
-        from src.exam.public_urls import image_base_url, audio_url
+        from src.exam.public_urls import image_base_url, audio_base_url, audio_url
     except ImportError:
         from exam.schemas import ExamExtractedResponse
         from exam.pdf_extractor import PDFExtractor
         from exam.audio_processor import AudioProcessor
         from exam.gemini_parser import GeminiExamParser, get_gemini_parser
-        from exam.public_urls import image_base_url, audio_url
+        from exam.public_urls import image_base_url, audio_base_url, audio_url
 
 _audio_processor_instance = None
+_AUDIO_PROCESSOR_LOCK = threading.Lock()
 
 def _get_audio_processor():
     global _audio_processor_instance
     if _audio_processor_instance is None:
-        _audio_processor_instance = AudioProcessor()
+        with _AUDIO_PROCESSOR_LOCK:
+            if _audio_processor_instance is None:
+                _audio_processor_instance = AudioProcessor()
     return _audio_processor_instance
 
 
@@ -453,24 +582,13 @@ async def extract_pdf_images_endpoint(file: UploadFile = File(...)):
     return {"success": True, "total_images": len(images), "images": images}
 
 
-@app.post("/api/v1/ai/extract-section", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
-async def extract_section_endpoint(
-    section_type: str = Query("LISTENING", description="VOCABULARY | GRAMMAR_READING | KNOWLEDGE_READING | LISTENING"),
-    jlpt_level: str = Query("N5", description="Cấp độ JLPT: N5, N4, N3, N2, N1"),
-    audio_file: Optional[UploadFile] = File(None),
-    pdf_file: Optional[UploadFile] = File(None),
-    pdf_files: Optional[list[UploadFile]] = File(None),
-    answer_file: Optional[UploadFile] = File(None),
-):
-    """
-    API trích xuất chuyên biệt cho từng phần thi JLPT:
-    - Hỗ trợ tải 1 hoặc NHIỀU file PDF cùng lúc cho 1 phần thi (ví dụ: file ngữ pháp riêng, bài đọc riêng)
-    - Nếu có GEMINI_API_KEY: Dùng Gemini Vision (PDF) / Gemini Audio (MP3) để parse thực sự
-    - Nếu không: Fallback trả cấu trúc mẫu để giáo viên bổ sung thủ công
-    """
-    use_gemini = _is_gemini_configured()
-
-    # Gom danh sách các file PDF được gửi lên (tránh trùng lặp tên file)
+async def _read_section_uploads(
+    audio_file: Optional[UploadFile],
+    pdf_file: Optional[UploadFile],
+    pdf_files: Optional[list[UploadFile]],
+    answer_file: Optional[UploadFile],
+) -> tuple[list[tuple[str, bytes]], Optional[bytes], str, bytes, str]:
+    """Đọc toàn bộ UploadFile bytes bất đồng bộ trước khi chuyển vào worker thread."""
     target_pdf_files: list[UploadFile] = []
     seen_filenames = set()
     if pdf_files:
@@ -482,30 +600,107 @@ async def extract_section_endpoint(
         target_pdf_files.append(pdf_file)
         seen_filenames.add(pdf_file.filename)
 
+    pdf_inputs: list[tuple[str, bytes]] = []
+    for p_file in target_pdf_files:
+        p_bytes = await p_file.read()
+        if p_bytes:
+            pdf_inputs.append((p_file.filename or "", p_bytes))
+
+    audio_bytes: Optional[bytes] = None
+    audio_filename = ""
+    if audio_file:
+        audio_bytes = await audio_file.read()
+        audio_filename = audio_file.filename or "listening.mp3"
+        if not audio_bytes:
+            audio_bytes = None
+
+    answer_bytes = b""
+    answer_filename = ""
+    if answer_file:
+        try:
+            answer_bytes = await answer_file.read()
+            answer_filename = answer_file.filename or ""
+        except Exception as e:
+            logger.error(f"Lỗi khi đọc bytes file đáp án: {e}")
+
+    return pdf_inputs, audio_bytes, audio_filename, answer_bytes, answer_filename
+
+
+_SAFE_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".aac", ".flac", ".webm"}
+
+
+def _sanitize_audio_filename(raw_name: str) -> str:
+    """Chuẩn hóa tên file audio tải lên (loại path traversal, dấu cách, ký tự đặc biệt)."""
+    base = Path(raw_name or "listening.mp3").name
+    stem, ext = os.path.splitext(base)
+    ext_lower = ext.lower() if ext.lower() in _SAFE_AUDIO_EXTS else ".mp3"
+    safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_-")[:48] or "listening"
+    return f"audio_{uuid.uuid4().hex[:8]}_{safe_stem}{ext_lower}"
+
+
+def _run_extract_section_sync(
+    section_type: str,
+    jlpt_level: str,
+    pdf_inputs: list[tuple[str, bytes]],
+    audio_bytes: Optional[bytes],
+    audio_filename: str,
+    answer_bytes: bytes,
+    answer_filename: str,
+    progress_cb: Optional[Callable[[str], None]] = None,
+    force_refresh: bool = False,
+) -> dict:
+    """Chạy pipeline trích xuất đề thi JLPT đồng bộ trong worker thread (không chặn event loop)."""
+    def _report(stage: str) -> None:
+        if progress_cb:
+            try:
+                progress_cb(stage)
+            except Exception:
+                pass
+
+    use_gemini = _is_gemini_configured()
+
     # ========== PHẦN NGHE (LISTENING) ==========
     if section_type == "LISTENING":
-        if not audio_file and not target_pdf_files:
+        if not audio_bytes and not pdf_inputs:
             raise HTTPException(
                 status_code=400,
                 detail="Vui lòng tải lên file Audio (.mp3) hoặc file PDF đề thi (.pdf) cho phần nghe hiểu."
             )
 
+        # Kiểm tra cache kết quả Listening theo hash file (mọi cấp độ N5-N1)
+        listening_cache_key: Optional[str] = None
+        if audio_bytes:
+            listening_cache_key = _compute_listening_cache_key(
+                jlpt_level=jlpt_level,
+                audio_bytes=audio_bytes,
+                pdf_inputs=pdf_inputs,
+                answer_bytes=answer_bytes,
+            )
+            if not force_refresh:
+                cached_listening = _load_listening_cache(listening_cache_key)
+                if cached_listening is not None:
+                    logger.info(
+                        f"⚡ [LISTENING-CACHE] Hit cache đề nghe ({jlpt_level}): "
+                        f"{len(cached_listening.get('questions', []))} câu hỏi (bỏ qua Whisper & Gemini)"
+                    )
+                    _report("Đã khôi phục kết quả trích xuất đề nghe từ bộ nhớ đệm.")
+                    return cached_listening
+
+        # Theo dõi lỗi bán phần để không lưu vĩnh viễn kết quả khuyết vào cache
+        listening_degraded = False
+
         # 1. Trích xuất từ PDF đề thi nghe (nếu có)
         pdf_questions: list[dict] = []
         listening_pdf_manifest: list[dict] = []
-        if target_pdf_files:
+        cached_pdf_bytes: list[bytes] = []
+        if pdf_inputs:
+            _report("Đang bóc tách tranh ảnh từ PDF đề nghe...")
             try:
                 from .exam.crop_jlpt import extract_images_from_pdf
             except ImportError:
                 from exam.crop_jlpt import extract_images_from_pdf
 
-            cached_pdf_bytes: list[bytes] = []
-            valid_listening_pdfs: list[tuple[str, bytes]] = []
-            for p_file in target_pdf_files:
-                p_bytes = await p_file.read()
-                if not p_bytes:
-                    continue
-                valid_listening_pdfs.append((p_file.filename or "", p_bytes))
+            valid_listening_pdfs = pdf_inputs
 
             if use_gemini and valid_listening_pdfs:
                 parser = get_gemini_parser()
@@ -531,14 +726,15 @@ async def extract_section_endpoint(
                         listening_pdf_manifest.extend(manifest_data)
                         logger.info(f"✅ [CROP_JLPT] Đã bóc tách thành công {len(manifest_data)} nhóm ảnh tranh vẽ từ PDF.")
                 except Exception as crop_err:
+                    listening_degraded = True
                     logger.warning(f"Lỗi khi trích xuất tranh ảnh bằng crop_jlpt: {crop_err}")
 
                 # 1.2. Bóc tách câu hỏi và nội dung đề qua Gemini nếu use_gemini bật
                 # LƯU Ý ĐẶC THÙ JLPT: Với đề thi nghe (LISTENING), tờ đề PDF là tập tranh và lựa chọn in (聴解問題用紙).
                 # Toàn bộ câu hỏi, lời thoại và mốc thời gian NẰM Ở FILE AUDIO.
-                # Do đó: Khi có audio_file, KHÔNG cho Gemini parse PDF thành các câu hỏi độc lập (sẽ bị ảo giác ra các câu hỏi giả).
+                # Do đó: Khi có audio_bytes, KHÔNG cho Gemini parse PDF thành các câu hỏi độc lập (sẽ bị ảo giác ra các câu hỏi giả).
                 # Chỉ parse PDF khi người dùng CHỈ TẢI PDF MÀ KHÔNG CÓ AUDIO.
-                if use_gemini and not audio_file:
+                if use_gemini and not audio_bytes:
                     try:
                         parser = get_gemini_parser()
                         logger.info(f"📄 Trích xuất câu hỏi từ PDF đề thi nghe: {p_filename}...")
@@ -559,8 +755,8 @@ async def extract_section_endpoint(
 
         # 1.5. Đọc trước bảng đáp án chính thức (正答表) & text options PDF nghe (nếu có)
         # để vừa tái sử dụng (không gọi trùng) vừa suy ra số câu chuẩn mỗi Mondai (N5-N1) phục vụ tách câu bị gộp ở đuôi Mondai.
-        pre_ans_bytes: bytes = b""
-        pre_ans_filename: str = ""
+        pre_ans_bytes: bytes = answer_bytes
+        pre_ans_filename: str = answer_filename
         pre_ans_data: Optional[dict] = None
         pre_booklet_opts_list: list[dict] = []
         expected_counts_by_mondai: Dict[str, int] = {}
@@ -572,14 +768,8 @@ async def extract_section_endpoint(
         l_specs = get_expected_mondais(jlpt_level, "LISTENING")
         max_count_by_code = {s.mondai_code: s.max_count for s in l_specs}
 
-        if answer_file:
-            try:
-                pre_ans_bytes = await answer_file.read()
-                pre_ans_filename = answer_file.filename or ""
-            except Exception as e:
-                logger.error(f"Lỗi khi đọc bytes file đáp án nghe: {e}")
-
         if pre_ans_bytes and use_gemini:
+            _report("Đang phân tích bảng đáp án chính thức (正答表)...")
             try:
                 parser = get_gemini_parser()
                 pre_ans_data = parser.parse_answer_sheet(pre_ans_bytes, pre_ans_filename, jlpt_level)
@@ -595,7 +785,8 @@ async def extract_section_endpoint(
             except Exception as e:
                 logger.error(f"Lỗi khi đọc trước file đáp án nghe: {e}")
 
-        if target_pdf_files and use_gemini and 'cached_pdf_bytes' in locals() and cached_pdf_bytes:
+        if pdf_inputs and use_gemini and cached_pdf_bytes:
+            _report("Đang bóc tách phương án chữ từ đề giấy nghe (PDF)...")
             try:
                 parser = get_gemini_parser()
                 for p_bytes in cached_pdf_bytes:
@@ -616,13 +807,12 @@ async def extract_section_endpoint(
         audio_questions: list[dict] = []
         section_audio_url: Optional[str] = None
         saved_audio_path: Optional[str] = None
-        if audio_file:
-            import shutil, uuid
-            raw_ext = os.path.splitext(audio_file.filename or "")[1] or ".mp3"
-            clean_filename = f"audio_{uuid.uuid4().hex[:8]}_{audio_file.filename or 'listening.mp3'}"
+        if audio_bytes:
+            _report("Đang phân tách mốc âm thanh (Whisper) và trích xuất transcript (Gemini Audio)...")
+            clean_filename = _sanitize_audio_filename(audio_filename)
             saved_audio_path = os.path.join(str(EXTRACTED_AUDIO_DIR), clean_filename)
             with open(saved_audio_path, "wb") as buffer:
-                shutil.copyfileobj(audio_file.file, buffer)
+                buffer.write(audio_bytes)
 
             section_audio_url = audio_url(clean_filename)
             logger.info(f"💾 Đã lưu file audio đề thi nghe vĩnh viễn: {section_audio_url}")
@@ -918,10 +1108,10 @@ async def extract_section_endpoint(
                     o["option_image_url"] = None
 
         # Đánh lại số thứ tự và tự động cắt lát audio độc lập cho từng câu hỏi nghe
-        if saved_audio_path and audio_file:
+        if saved_audio_path and audio_bytes:
+            _report("Đang cắt file audio riêng cho từng câu hỏi và khớp đáp án...")
             try:
                 processor = _get_audio_processor()
-                import uuid
                 slice_prefix = uuid.uuid4().hex[:6]
                 for idx, q in enumerate(final_questions):
                     q["question_number"] = idx + 1
@@ -947,6 +1137,7 @@ async def extract_section_endpoint(
                     else:
                         q["audio_url"] = section_audio_url
             except Exception as slice_err:
+                listening_degraded = True
                 logger.warning(f"Không thể cắt lát audio riêng lẻ: {slice_err}")
                 for idx, q in enumerate(final_questions):
                     q["question_number"] = idx + 1
@@ -973,34 +1164,34 @@ async def extract_section_endpoint(
             except Exception as e:
                 logger.error(f"Lỗi khi nạp file đáp án nghe: {e}")
 
+        if pre_ans_bytes and not pre_ans_data:
+            listening_degraded = True
+
         d_min = 35 if jlpt_level in ["N5", "N4"] else (40 if jlpt_level == "N3" else (60 if jlpt_level == "N1" else 50))
-        return {
+        listening_payload = {
             "success": True,
             "section_type": "LISTENING",
             "section_title": f"Phần thi Nghe hiểu ({jlpt_level})",
             "duration_minutes": d_min,
             "questions": final_questions,
             "audio_url": section_audio_url,
-            "has_audio": bool(audio_file),
-            "has_pdf": bool(target_pdf_files),
+            "has_audio": bool(audio_bytes),
+            "has_pdf": bool(pdf_inputs),
         }
+        if listening_cache_key and final_questions and not listening_degraded:
+            _save_listening_cache(listening_cache_key, listening_payload)
+        return listening_payload
 
     # ========== PHẦN TỪ VỰNG / NGỮ PHÁP / ĐỌC HIỂU (PDF) ==========
-    if target_pdf_files and use_gemini:
+    if pdf_inputs and use_gemini:
+        _report("Đang trích xuất nội dung câu hỏi từ PDF bằng Gemini Vision...")
         try:
             parser = get_gemini_parser()
             combined_questions: list[dict] = []
             combined_passage = None
             pdf_manifest: list[dict] = []
 
-            # Đọc trước toàn bộ file PDF không rỗng để xác định chính xác is_partial_file
-            # và nhận diện sớm cấp độ JLPT trước khi chạy song song bảng đáp án.
-            valid_pdfs: list[tuple[str, bytes]] = []
-            for p_file in target_pdf_files:
-                pdf_bytes = await p_file.read()
-                if not pdf_bytes:
-                    continue
-                valid_pdfs.append((p_file.filename or "", pdf_bytes))
+            valid_pdfs = pdf_inputs
 
             for p_filename, pdf_bytes in valid_pdfs:
                 det_lvl = parser.detect_jlpt_level(pdf_bytes, filename=p_filename)
@@ -1008,14 +1199,8 @@ async def extract_section_endpoint(
                     jlpt_level = det_lvl
                     break
 
-            ans_bytes = b""
-            ans_filename = ""
-            if answer_file:
-                try:
-                    ans_bytes = await answer_file.read()
-                    ans_filename = answer_file.filename or ""
-                except Exception as e:
-                    logger.error(f"Lỗi khi đọc file đáp án chính thức: {e}")
+            ans_bytes = answer_bytes
+            ans_filename = answer_filename
 
             is_multi_pdf = len(valid_pdfs) > 1
             files_data_for_recovery: list[dict] = []
@@ -1177,9 +1362,8 @@ async def extract_section_endpoint(
 
     # ========== FALLBACK KHI KHÔNG CÓ GEMINI_API_KEY HOẶC KHÔNG CÓ FILE ==========
     images = []
-    if target_pdf_files:
-        pdf_bytes = await target_pdf_files[0].read()
-        images = PDFExtractor.extract_images_from_pdf(pdf_bytes)
+    if pdf_inputs:
+        images = PDFExtractor.extract_images_from_pdf(pdf_inputs[0][1])
 
     passage_img = images[0]["url"] if images else None
 
@@ -1219,6 +1403,168 @@ async def extract_section_endpoint(
         }
 
 
+def _execute_extract_job_sync(
+    job_id: str,
+    section_type: str,
+    jlpt_level: str,
+    pdf_inputs: list[tuple[str, bytes]],
+    audio_bytes: Optional[bytes],
+    audio_filename: str,
+    answer_bytes: bytes,
+    answer_filename: str,
+    force_refresh: bool = False,
+) -> None:
+    def _update_stage(stage: str) -> None:
+        with _EXTRACT_JOBS_LOCK:
+            job = _EXTRACT_JOBS.get(job_id)
+            if job and job.get("status") == "running":
+                job["stage"] = stage
+                job["updated_at"] = time.time()
+
+    try:
+        result = _run_extract_section_sync(
+            section_type,
+            jlpt_level,
+            pdf_inputs,
+            audio_bytes,
+            audio_filename,
+            answer_bytes,
+            answer_filename,
+            _update_stage,
+            force_refresh=force_refresh,
+        )
+        with _EXTRACT_JOBS_LOCK:
+            job = _EXTRACT_JOBS.get(job_id)
+            if job is not None:
+                job["status"] = "completed"
+                job["stage"] = "Hoàn tất trích xuất!"
+                job["result"] = result
+                job["updated_at"] = time.time()
+            _cleanup_extract_jobs_locked(time.time())
+    except HTTPException as http_err:
+        with _EXTRACT_JOBS_LOCK:
+            job = _EXTRACT_JOBS.get(job_id)
+            if job is not None:
+                job["status"] = "failed"
+                job["error"] = str(http_err.detail)
+                job["updated_at"] = time.time()
+            _cleanup_extract_jobs_locked(time.time())
+    except Exception as exc:
+        logger.error(f"❌ [EXTRACT-JOB {job_id}] Lỗi trích xuất: {exc}", exc_info=True)
+        with _EXTRACT_JOBS_LOCK:
+            job = _EXTRACT_JOBS.get(job_id)
+            if job is not None:
+                job["status"] = "failed"
+                job["error"] = str(exc)
+                job["updated_at"] = time.time()
+            _cleanup_extract_jobs_locked(time.time())
+
+
+@app.post("/api/v1/ai/extract-section/jobs", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
+async def start_extract_section_job(
+    section_type: str = Query("LISTENING", description="VOCABULARY | GRAMMAR_READING | KNOWLEDGE_READING | LISTENING"),
+    jlpt_level: str = Query("N5", description="Cấp độ JLPT: N5, N4, N3, N2, N1"),
+    force_refresh: bool = Query(False, description="Bỏ qua cache đề nghe để trích xuất lại từ đầu"),
+    audio_file: Optional[UploadFile] = File(None),
+    pdf_file: Optional[UploadFile] = File(None),
+    pdf_files: Optional[list[UploadFile]] = File(None),
+    answer_file: Optional[UploadFile] = File(None),
+):
+    """Khởi tạo job trích xuất đề thi chạy nền và trả về job_id ngay lập tức (tránh timeout 100s của proxy/Cloudflare)."""
+    pdf_inputs, audio_bytes, audio_filename, answer_bytes, answer_filename = await _read_section_uploads(
+        audio_file, pdf_file, pdf_files, answer_file
+    )
+    if section_type == "LISTENING" and not audio_bytes and not pdf_inputs:
+        raise HTTPException(
+            status_code=400,
+            detail="Vui lòng tải lên file Audio (.mp3) hoặc file PDF đề thi (.pdf) cho phần nghe hiểu.",
+        )
+
+    job_id = uuid.uuid4().hex
+    now = time.time()
+    with _EXTRACT_JOBS_LOCK:
+        _cleanup_extract_jobs_locked(now)
+        _EXTRACT_JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "running",
+            "stage": "Đang khởi tạo tiến trình trích xuất...",
+            "created_at": now,
+            "updated_at": now,
+            "result": None,
+            "error": None,
+        }
+
+    _EXTRACT_JOB_EXECUTOR.submit(
+        _execute_extract_job_sync,
+        job_id,
+        section_type,
+        jlpt_level,
+        pdf_inputs,
+        audio_bytes,
+        audio_filename,
+        answer_bytes,
+        answer_filename,
+        force_refresh,
+    )
+    return {
+        "job_id": job_id,
+        "status": "running",
+        "stage": "Đang khởi tạo tiến trình trích xuất...",
+    }
+
+
+@app.get("/api/v1/ai/extract-section/jobs/{job_id}", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
+async def get_extract_section_job(job_id: str):
+    """Lấy trạng thái và kết quả của job trích xuất đề thi."""
+    with _EXTRACT_JOBS_LOCK:
+        now = time.time()
+        _cleanup_extract_jobs_locked(now)
+        job = _EXTRACT_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Không tìm thấy phiên trích xuất (có thể đã hết hạn hoặc server vừa khởi động lại).")
+        resp: Dict[str, Any] = {
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "stage": job["stage"],
+            "elapsed_seconds": round(max(0.0, now - float(job["created_at"])), 1),
+        }
+        if job["status"] == "completed":
+            resp["result"] = job["result"]
+        elif job["status"] == "failed":
+            resp["error"] = job["error"]
+        return resp
+
+
+@app.post("/api/v1/ai/extract-section", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
+async def extract_section_endpoint(
+    section_type: str = Query("LISTENING", description="VOCABULARY | GRAMMAR_READING | KNOWLEDGE_READING | LISTENING"),
+    jlpt_level: str = Query("N5", description="Cấp độ JLPT: N5, N4, N3, N2, N1"),
+    force_refresh: bool = Query(False, description="Bỏ qua cache đề nghe để trích xuất lại từ đầu"),
+    audio_file: Optional[UploadFile] = File(None),
+    pdf_file: Optional[UploadFile] = File(None),
+    pdf_files: Optional[list[UploadFile]] = File(None),
+    answer_file: Optional[UploadFile] = File(None),
+):
+    """
+    API trích xuất chuyên biệt cho từng phần thi JLPT (chạy trong worker thread để không chặn static/health).
+    """
+    pdf_inputs, audio_bytes, audio_filename, answer_bytes, answer_filename = await _read_section_uploads(
+        audio_file, pdf_file, pdf_files, answer_file
+    )
+    return await asyncio.to_thread(
+        _run_extract_section_sync,
+        section_type,
+        jlpt_level,
+        pdf_inputs,
+        audio_bytes,
+        audio_filename,
+        answer_bytes,
+        answer_filename,
+        None,
+        force_refresh,
+    )
+
+
 @app.post("/api/v1/ai/parse-answer-key", tags=["JLPT Exam Extraction"], dependencies=[Depends(require_staff)])
 async def parse_answer_key_endpoint(
     file: UploadFile = File(..., description="Ảnh chụp hoặc PDF bảng đáp án chính thức (正答表)"),
@@ -1228,7 +1574,7 @@ async def parse_answer_key_endpoint(
     """API trích xuất bảng đáp án chính thức (正答表) từ ảnh/PDF và trả về map {question_number: correct_option}"""
     contents = await file.read()
     parser = get_gemini_parser()
-    answer_data = parser.parse_answer_sheet(contents, file.filename or "", jlpt_level)
+    answer_data = await asyncio.to_thread(parser.parse_answer_sheet, contents, file.filename or "", jlpt_level)
 
     sec_map = answer_data.get("sections", {})
     flat_map = answer_data.get("flat_answers", {})
