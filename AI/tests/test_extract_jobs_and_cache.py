@@ -233,3 +233,64 @@ def test_static_image_and_poll_stay_responsive_while_extract_job_runs(monkeypatc
     finally:
         if probe_img.exists():
             probe_img.unlink()
+
+
+def test_gemini_fallback_stops_when_max_total_seconds_exceeded():
+    import threading
+    from src.exam.gemini_parser import GeminiExamParser
+
+    parser = GeminiExamParser.__new__(GeminiExamParser)
+    parser._model_name = "gemini-3-flash-preview"
+    parser._fallback_models = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]
+    parser._preferred_model = None
+    parser._preferred_by_tier = {"heavy": None, "light": None}
+    parser._dead_models = set()
+    parser._no_thinking_level_models = set()
+    parser._cooldown_models = {}
+    parser._rate_lock = threading.Lock()
+    parser._last_request_time = 0.0
+    parser._min_request_interval = 0.0
+
+    called = []
+
+    class _Slow504Models:
+        def generate_content(self, model, contents, config):
+            called.append(model)
+            time.sleep(0.06)
+            raise RuntimeError("504 DEADLINE_EXCEEDED")
+
+    parser._client = type("Client", (), {"models": _Slow504Models()})()
+    parser._audio_client = parser._client
+
+    with pytest.raises(RuntimeError, match="504"):
+        parser._generate_with_fallback(
+            contents=[],
+            config=None,
+            tier="heavy",
+            use_audio_client=True,
+            max_total_seconds=0.05,
+        )
+    # Chỉ thử đúng model đầu tiên rồi ngắt ngay khi vượt trần 0.05s, không thử tiếp 3 model còn lại
+    assert called == ["gemini-3-flash-preview"]
+
+
+def test_quiet_polling_access_log_filter():
+    import logging
+
+    flt = ai_main._QuietPollingAccessFilter()
+    make_rec = lambda method, path, status: logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("172.18.0.7:1234", method, path, "1.1", status),
+        exc_info=None,
+    )
+
+    assert flt.filter(make_rec("GET", "/health", 200)) is False
+    assert flt.filter(make_rec("GET", "/api/v1/ai/extract-section/jobs/abc123", 200)) is False
+    # Lỗi 404/500 và POST tạo job vẫn phải log bình thường
+    assert flt.filter(make_rec("GET", "/api/v1/ai/extract-section/jobs/abc123", 404)) is True
+    assert flt.filter(make_rec("GET", "/health", 500)) is True
+    assert flt.filter(make_rec("POST", "/api/v1/ai/extract-section/jobs", 200)) is True
