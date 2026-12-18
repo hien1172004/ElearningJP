@@ -13,6 +13,7 @@ import {
   useToggleReplyReaction,
 } from '@/hooks/useComments'
 import { ReportCommentModal } from './ReportCommentModal'
+import { CommentRoleBadge } from './CommentRoleBadge'
 import type {
   CommentReplyItem as CommentReplyItemType,
   CommentTargetType,
@@ -141,6 +142,7 @@ export const CommentReplyItem: React.FC<CommentReplyItemProps> = ({
           <span className="text-xs font-bold text-gray-900">
             {reply.user?.fullName ?? `User #${reply.user?.id ?? '?'}`}
           </span>
+          <CommentRoleBadge badge={reply.user?.badge} className="self-center" />
           <span className="text-[10px] text-gray-400">
             {formatRelativeTime(reply.createdAt)}
           </span>

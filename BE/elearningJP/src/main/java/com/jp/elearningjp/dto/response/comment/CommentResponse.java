@@ -64,5 +64,11 @@ public class CommentResponse {
         Long id;
         String fullName;
         String avatarUrl;
+
+        /**
+         * Nhãn vai trò hiển thị cạnh tên: {@code "ADMIN"} (quản trị viên, ưu tiên khi có nhiều role)
+         * hoặc {@code "TEACHER"} (giáo viên). Học viên thường: {@code null} (không trả field).
+         */
+        String badge;
     }
 }

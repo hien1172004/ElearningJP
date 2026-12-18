@@ -61,7 +61,7 @@ public class AdminDashboardOverviewResponse {
         long studySecondsPrevious;
         /** Tổng lượt "user-ngày" đạt mục tiêu ngày trong kỳ. */
         long goalMetCount;
-        /** Phân bố streak hiện tại (ước tính từ dữ liệu cache), thứ tự từ 0 ngày → 30+ ngày. */
+        /** Phân bố streak hiện tại (tính từ user_daily_stats, khớp trang tiến độ), thứ tự từ 0 ngày → 30+ ngày. */
         List<StreakBucket> streakBuckets;
     }
 

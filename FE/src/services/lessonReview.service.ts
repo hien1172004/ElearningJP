@@ -7,6 +7,7 @@ import type {
   LessonReviewSubmitPayload,
   LessonReviewSubmitResult,
   CourseEditLock,
+  LessonContentChanges,
   LessonDraftSnapshot,
   PageResponse,
 } from '@/types'
@@ -90,6 +91,11 @@ export const lessonReviewService = {
   /** ADMIN xem bản chụp nội dung bài lúc giáo viên gửi (duyệt sẽ đưa đúng bản này lên). */
   getRequestContent: async (requestId: number): Promise<ApiResponse<LessonDraftSnapshot>> => {
     return axiosClient.get(`/lesson-review-requests/${requestId}/content`)
+  },
+
+  /** ADMIN: bản gửi so với bản học viên đang học lúc gửi — mục thêm / bỏ / sửa và trường đổi. */
+  getRequestChanges: async (requestId: number): Promise<ApiResponse<LessonContentChanges>> => {
+    return axiosClient.get(`/lesson-review-requests/${requestId}/changes`)
   },
 
   reject: async (requestId: number, reason: string): Promise<ApiResponse<LessonReviewRequest>> => {

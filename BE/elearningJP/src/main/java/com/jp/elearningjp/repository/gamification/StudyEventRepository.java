@@ -15,6 +15,8 @@ public interface StudyEventRepository extends JpaRepository<StudyEvent, Long> {
 
     // ------------------------------------------------------------------
     // Khoi 4 — Top lookups: GROUP BY target, ORDER BY COUNT(*) DESC
+    // Chỉ xếp hạng TỪ VỰNG (target_type = 'VOCAB'): chữ Hán / ngữ pháp vẫn được ghi
+    // study_events nhưng không hiện ở "tra nhiều nhất" (kể cả dữ liệu cũ).
     // ------------------------------------------------------------------
 
     @Query("""
@@ -54,6 +56,7 @@ public interface StudyEventRepository extends JpaRepository<StudyEvent, Long> {
             FROM study_events e
             WHERE e.user_id = :userId
               AND e.event_type = 'LOOKUP'
+              AND e.target_type = 'VOCAB'
               AND e.created_at >= :from
               AND e.created_at < :toExclusive
             GROUP BY e.target_type, e.target_id, e.source_ref
@@ -84,6 +87,7 @@ public interface StudyEventRepository extends JpaRepository<StudyEvent, Long> {
             FROM study_events e
             WHERE e.user_id = :userId
               AND e.event_type = 'LOOKUP'
+              AND e.target_type = 'VOCAB'
             GROUP BY e.target_type, e.target_id, e.source_ref
             ORDER BY cnt DESC, e.target_type ASC, e.target_id ASC NULLS LAST, e.source_ref ASC
             LIMIT :limit

@@ -109,7 +109,8 @@ export const AdminModerationPage: React.FC = () => {
   const admin = isAdmin(useAuthStore((s) => s.user))
   const resolveCommentLink = useResolveCommentLink()
 
-  const [tab, setTab] = useState<TabKey>('open')
+  // Vào trang mặc định ở chế độ tra cứu; số báo cáo chờ xử lý hiện badge trên lựa chọn "Chờ xử lý"
+  const [tab, setTab] = useState<TabKey>('browse')
   // Từ khóa dùng chung cho cả 3 chế độ (nội dung, tên hoặc email người viết) — đổi chế độ vẫn giữ
   const [keywordInput, setKeywordInput] = useState('')
   const [keyword, setKeyword] = useState('')
@@ -204,7 +205,22 @@ export const AdminModerationPage: React.FC = () => {
           value={tab}
           onChange={setTab}
           options={[
-            { value: 'open', label: `Chờ xử lý${openCount > 0 ? ` (${openCount})` : ''}` },
+            {
+              value: 'open',
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  Chờ xử lý
+                  {openCount > 0 && (
+                    <span
+                      className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-rose-500 text-white text-[11px] font-semibold leading-none tabular-nums"
+                      aria-label={`${openCount} báo cáo chờ xử lý`}
+                    >
+                      {openCount > 99 ? '99+' : openCount}
+                    </span>
+                  )}
+                </span>
+              ),
+            },
             { value: 'handled', label: 'Đã xử lý' },
             { value: 'browse', label: 'Tra cứu bình luận' },
           ]}

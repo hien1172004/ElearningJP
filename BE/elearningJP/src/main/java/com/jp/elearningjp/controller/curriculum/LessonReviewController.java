@@ -6,7 +6,9 @@ import com.jp.elearningjp.dto.request.curriculum.LessonReviewSubmitRequest;
 import com.jp.elearningjp.dto.response.curriculum.LessonReviewRequestResponse;
 import com.jp.elearningjp.dto.response.curriculum.LessonReviewStateResponse;
 import com.jp.elearningjp.dto.response.curriculum.LessonReviewSubmitResponse;
+import com.jp.elearningjp.dto.response.curriculum.LessonContentChangesResponse;
 import com.jp.elearningjp.service.curriculum.LessonReviewService;
+import com.jp.elearningjp.service.curriculum.snapshot.LessonReviewChangesService;
 import com.jp.elearningjp.service.curriculum.snapshot.LessonSnapshot;
 import com.jp.elearningjp.shared.constants.ApiPaths;
 import com.jp.elearningjp.shared.enums.ReviewRequestStatus;
@@ -33,6 +35,7 @@ import java.util.List;
 public class LessonReviewController {
 
         LessonReviewService lessonReviewService;
+        LessonReviewChangesService lessonReviewChangesService;
 
         @Operation(summary = "[Admin/Teacher] Trạng thái duyệt từng bài của khóa", description = "Đang soạn / chờ duyệt, có thay đổi chưa duyệt, draftRevision (gửi kèm khi gửi duyệt), "
                         + "bài đã có trong bản học viên đang học chưa. Quản trị viên hoặc giáo viên được giao")
@@ -169,6 +172,18 @@ public class LessonReviewController {
                 return ApiResponse.<LessonSnapshot>builder()
                                 .success(true)
                                 .data(lessonReviewService.getRequestContent(requestId))
+                                .build();
+        }
+
+        @Operation(summary = "[Admin] Thay đổi của bản gửi duyệt", description = "So bản giáo viên gửi với bản học viên đang học "
+                        + "lúc gửi: phần / mục / câu quiz / kịch bản luyện nói thêm, bỏ, sửa (kèm từng trường cũ → mới) và đổi thứ tự. "
+                        + "Chỉ liệt kê phần có thay đổi. Yêu cầu đã duyệt / từ chối vẫn so với bản lúc gửi")
+        @PreAuthorize("hasRole('ADMIN')")
+        @GetMapping(ApiPaths.LessonReview.BASE + ApiPaths.LessonReview.CHANGES)
+        public ApiResponse<LessonContentChangesResponse> getRequestChanges(@PathVariable Long requestId) {
+                return ApiResponse.<LessonContentChangesResponse>builder()
+                                .success(true)
+                                .data(lessonReviewChangesService.getRequestChanges(requestId))
                                 .build();
         }
 

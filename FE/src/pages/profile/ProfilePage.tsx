@@ -34,6 +34,20 @@ import type {
   JlptLevel,
   UpdateProfileRequest,
 } from '@/types'
+import { normalizeRole, ROLE_ADMIN, ROLE_TEACHER, ROLE_USER } from '@/utils/roles'
+
+/** Tên hiển thị của vai trò trên thẻ hồ sơ. */
+const ROLE_LABELS: Record<string, string> = {
+  [ROLE_USER]: 'Học viên',
+  [ROLE_TEACHER]: 'Giáo viên',
+  [ROLE_ADMIN]: 'Quản trị viên',
+}
+
+/** Chuẩn hoá + bỏ trùng; admin chỉ hiện đúng 1 thẻ "Quản trị viên". */
+const getDisplayRoles = (roles?: string[] | null): string[] => {
+  const normalized = Array.from(new Set((roles ?? []).map(normalizeRole).filter(Boolean)))
+  return normalized.includes(ROLE_ADMIN) ? [ROLE_ADMIN] : normalized
+}
 
 export const ProfilePage: React.FC = () => {
   const { data: profile, isLoading, error } = useUserProfile()
@@ -162,6 +176,7 @@ export const ProfilePage: React.FC = () => {
   }
 
   const currentAvatar = previewAvatar || profile.avatarUrl
+  const displayRoles = getDisplayRoles(profile.roles)
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -206,9 +221,9 @@ export const ProfilePage: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-center gap-2">
               <h1 className="text-2xl font-bold text-gray-900">{profile.fullName || 'Chưa cập nhật tên'}</h1>
               <div className="flex justify-center sm:justify-start gap-1.5">
-                {profile.roles?.map((role) => (
-                  <Tag color="indigo" key={role} className="font-semibold uppercase">
-                    {role}
+                {displayRoles.map((role) => (
+                  <Tag color="indigo" key={role} className="font-semibold">
+                    {ROLE_LABELS[role] ?? role}
                   </Tag>
                 ))}
                 <Tag color={profile.status === 'ACTIVE' ? 'success' : 'default'}>

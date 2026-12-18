@@ -11,6 +11,7 @@ BE/**/.env
 BE/**/.idea/
 BE/**/mvnw.cmd
 BE/**/.mvn/
+docs/
 
 # ------------------------------------------
 # Frontend (FE - React / Next.js / Vue / Vite)

@@ -29,6 +29,8 @@ import com.jp.elearningjp.repository.content.GrammarPointRepository;
 import com.jp.elearningjp.repository.content.VocabularyRepository;
 import com.jp.elearningjp.repository.content.WritingCharacterRepository;
 import com.jp.elearningjp.repository.curriculum.LessonRepository;
+import com.jp.elearningjp.repository.user.UserRepository;
+import com.jp.elearningjp.shared.constants.PredefinedRole;
 import com.jp.elearningjp.shared.enums.CommentTargetType;
 import com.jp.elearningjp.shared.enums.ReportStatus;
 import com.jp.elearningjp.shared.event.comment.CommentModeratedEvent;
@@ -49,8 +51,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -87,6 +92,8 @@ public class CommentService {
     VocabularyRepository vocabularyRepository;
     WritingCharacterRepository writingCharacterRepository;
     GrammarPointRepository grammarPointRepository;
+
+    UserRepository userRepository;
 
     CurrentUserService currentUserService;
     CourseAccessGuard courseAccessGuard;
@@ -225,7 +232,7 @@ public class CommentService {
                 saved.getId(), targetType, targetId, user.getId());
 
         return toCommentResponse(saved, user.getId(), false, false,
-                isModerator(targetType, targetId, user.getId()));
+                isModerator(targetType, targetId, user.getId()), loadBadges(List.of(user)));
     }
 
     @Transactional
@@ -280,7 +287,7 @@ public class CommentService {
                 .build());
 
         return toReplyResponse(saved, user.getId(), false, false,
-                isModerator(comment.getTargetType(), comment.getTargetId(), user.getId()));
+                isModerator(comment.getTargetType(), comment.getTargetId(), user.getId()), loadBadges(List.of(user)));
     }
 
     // ============================================================
@@ -480,9 +487,10 @@ public class CommentService {
         }
         Set<Long> finalLiked = liked;
         Set<Long> finalDisliked = disliked;
+        Map<Long, String> badges = loadBadges(comments.stream().map(Comment::getUser).toList());
         return comments.stream()
                 .map(c -> toCommentResponse(c, currentUserId,
-                        finalLiked.contains(c.getId()), finalDisliked.contains(c.getId()), moderator))
+                        finalLiked.contains(c.getId()), finalDisliked.contains(c.getId()), moderator, badges))
                 .toList();
     }
 
@@ -496,20 +504,21 @@ public class CommentService {
         }
         Set<Long> finalLiked = liked;
         Set<Long> finalDisliked = disliked;
+        Map<Long, String> badges = loadBadges(replies.stream().map(CommentReply::getUser).toList());
         return replies.stream()
                 .map(r -> toReplyResponse(r, currentUserId,
-                        finalLiked.contains(r.getId()), finalDisliked.contains(r.getId()), moderator))
+                        finalLiked.contains(r.getId()), finalDisliked.contains(r.getId()), moderator, badges))
                 .toList();
     }
 
     private CommentResponse toCommentResponse(Comment c, Long currentUserId, boolean liked, boolean disliked,
-                                              boolean moderator) {
+                                              boolean moderator, Map<Long, String> badges) {
         boolean isOwner = isOwner(c.getUser(), currentUserId);
         return CommentResponse.builder()
                 .id(c.getId())
                 .targetType(c.getTargetType())
                 .targetId(c.getTargetId())
-                .user(toUserInfo(c.getUser()))
+                .user(toUserInfo(c.getUser(), badges))
                 .content(c.getContent())
                 .status(c.getStatus())
                 .likeCount(c.getLikeCount())
@@ -526,13 +535,13 @@ public class CommentService {
     }
 
     private CommentReplyResponse toReplyResponse(CommentReply r, Long currentUserId, boolean liked, boolean disliked,
-                                                 boolean moderator) {
+                                                 boolean moderator, Map<Long, String> badges) {
         boolean isOwner = isOwner(r.getUser(), currentUserId);
         return CommentReplyResponse.builder()
                 .id(r.getId())
                 .commentId(r.getComment().getId())
                 .parentReplyId(r.getParentReply() != null ? r.getParentReply().getId() : null)
-                .user(toUserInfo(r.getUser()))
+                .user(toUserInfo(r.getUser(), badges))
                 .content(r.getContent())
                 .status(r.getStatus())
                 .likeCount(r.getLikeCount())
@@ -547,13 +556,34 @@ public class CommentService {
                 .build();
     }
 
-    private CommentResponse.CommentUserInfo toUserInfo(User user) {
+    private CommentResponse.CommentUserInfo toUserInfo(User user, Map<Long, String> badges) {
         if (user == null) return null;
         return CommentResponse.CommentUserInfo.builder()
                 .id(user.getId())
                 .fullName(user.getFullName())
                 .avatarUrl(user.getAvatarUrl())
+                .badge(badges.get(user.getId()))
                 .build();
+    }
+
+    /**
+     * Nhãn vai trò của các tác giả, lấy 1 query cho cả trang (không lazy-load roles từng user).
+     * Có ADMIN → "ADMIN" (admin thường có cả TEACHER/USER, chỉ hiện quản trị viên); chỉ TEACHER → "TEACHER".
+     */
+    private Map<Long, String> loadBadges(Collection<User> users) {
+        List<Long> ids = users.stream().filter(Objects::nonNull).map(User::getId).distinct().toList();
+        if (ids.isEmpty()) return Map.of();
+        Map<Long, String> badges = new HashMap<>();
+        for (Object[] row : userRepository.findRoleNamesByUserIds(ids)) {
+            Long userId = (Long) row[0];
+            String role = (String) row[1];
+            if (PredefinedRole.ADMIN_ROLE.equals(role)) {
+                badges.put(userId, PredefinedRole.ADMIN_ROLE);
+            } else if (PredefinedRole.TEACHER_ROLE.equals(role)) {
+                badges.putIfAbsent(userId, PredefinedRole.TEACHER_ROLE);
+            }
+        }
+        return badges;
     }
 
     // ============================================================

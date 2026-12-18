@@ -135,7 +135,8 @@ const GrammarStudyCard: React.FC<GrammarStudyCardProps> = ({ item, lessonId }) =
           />
           <InfoRow label="Cấu trúc" value={displayStructure || '—'} />
           <InfoRow label="Nghĩa" value={displayMeaning || '—'} />
-          <InfoRow label="Ghi chú" value={item.note || '—'} />
+          {/* Ẩn Ghi chú khi trống (cả giao diện học lẫn popup xem trước của giáo viên) */}
+          {item.note?.trim() && <InfoRow label="Ghi chú" value={item.note} />}
         </div>
         <div className="bg-surface rounded-md border border-gray-200/80 shadow-xs p-5 space-y-3">
           <InfoRow label="Cách dùng" value={item.usageNotes || '—'} />

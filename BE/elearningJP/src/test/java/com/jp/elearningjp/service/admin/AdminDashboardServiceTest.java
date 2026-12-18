@@ -5,7 +5,6 @@ import com.jp.elearningjp.dto.response.admin.AdminDashboardOverviewResponse.Leve
 import com.jp.elearningjp.dto.response.admin.AdminDashboardOverviewResponse.StreakBucket;
 import com.jp.elearningjp.repository.exam.ExamAttemptRepository;
 import com.jp.elearningjp.repository.gamification.UserDailyStatsRepository;
-import com.jp.elearningjp.repository.gamification.UserGamificationRepository;
 import com.jp.elearningjp.repository.user.UserRepository;
 import com.jp.elearningjp.shared.enums.JlptLevel;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,7 +34,6 @@ class AdminDashboardServiceTest {
 
     private UserRepository userRepository;
     private UserDailyStatsRepository dailyStatsRepository;
-    private UserGamificationRepository gamificationRepository;
     private ExamAttemptRepository attemptRepository;
     private AdminDashboardService service;
 
@@ -43,10 +41,9 @@ class AdminDashboardServiceTest {
     void setUp() {
         userRepository = mock(UserRepository.class);
         dailyStatsRepository = mock(UserDailyStatsRepository.class);
-        gamificationRepository = mock(UserGamificationRepository.class);
         attemptRepository = mock(ExamAttemptRepository.class);
-        service = new AdminDashboardService(userRepository, dailyStatsRepository, gamificationRepository,
-                attemptRepository, Clock.fixed(NOW, ZONE));
+        service = new AdminDashboardService(userRepository, dailyStatsRepository, attemptRepository,
+                Clock.fixed(NOW, ZONE));
 
         // Mặc định: hệ thống rỗng
         when(userRepository.aggregateUserOverview(any(), any(), any()))
@@ -104,7 +101,7 @@ class AdminDashboardServiceTest {
     void streakBuckets_bucketZeroIsRemainderOfTotalUsers() {
         when(userRepository.aggregateUserOverview(any(), any(), any()))
                 .thenReturn(List.<Object[]>of(new Object[]{10L, 2L, 1L, 1L, 0L, 4L}));
-        when(gamificationRepository.countActiveStreakBuckets(TODAY.minusDays(1)))
+        when(dailyStatsRepository.countCurrentStreakBuckets(TODAY.minusDays(30), TODAY.minusDays(1), TODAY))
                 .thenReturn(List.<Object[]>of(new Object[]{1, 3L}, new Object[]{4, 1L}));
 
         AdminDashboardOverviewResponse res = service.getOverview(30);
@@ -147,6 +144,6 @@ class AdminDashboardServiceTest {
         assertThat(res.getExams().getPassRate()).isNull();
         assertThat(res.getExams().getAvgScaledScore()).isNull();
         assertThat(res.getActivity().getStreakBuckets()).hasSize(5);
-        verify(gamificationRepository).countActiveStreakBuckets(eq(TODAY.minusDays(1)));
+        verify(dailyStatsRepository).countCurrentStreakBuckets(eq(TODAY.minusDays(30)), eq(TODAY.minusDays(1)), eq(TODAY));
     }
 }

@@ -1,6 +1,6 @@
 import React from 'react'
 import { Button } from 'antd'
-import { BookOpen, ChevronRight, Flame, Search, Info } from 'lucide-react'
+import { BookOpen, Flame, Search, Info } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useTopLookups } from '@/hooks/useTopLookups'
 import type { TopLookup } from '@/types'
@@ -63,12 +63,11 @@ const LookupChip: React.FC<{
     type="button"
     onClick={() => onOpen(entry)}
     title={`Tra cứu "${entry.label}" trong từ điển`}
-    className="group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-suna bg-slate-50/80 hover:border-ai/50 hover:bg-kamenozoki/40 hover:text-ai transition-all cursor-pointer max-w-full"
+    className="group inline-flex items-center px-2 py-1 rounded-md border border-suna bg-slate-50/80 hover:border-ai/50 hover:bg-kamenozoki/40 hover:text-ai transition-all cursor-pointer max-w-full"
   >
-    <span className="text-sm font-bold text-sumi group-hover:text-ai transition-colors truncate">
+    <span className="text-xs font-bold text-sumi group-hover:text-ai transition-colors truncate">
       {entry.label}
     </span>
-    <ChevronRight className="w-3 h-3 text-nibi/50 group-hover:text-ai shrink-0 transition-colors" />
   </button>
 )
 
@@ -142,7 +141,7 @@ export const TopLookupsBlock: React.FC = () => {
         {entries.length === 0 ? (
           <EmptyBlock />
         ) : (
-          // Flow ngang → tự xuống hàng khi đầy; mũi tên chỉ tới 1 từ mỗi chip.
+          // Flow ngang → tự xuống hàng khi đầy; chip gọn để 30 từ không kéo dài khối.
           <div className="flex flex-wrap gap-1.5 max-h-[380px] overflow-y-auto pr-0.5">
             {entries.map((entry) => (
               <LookupChip
