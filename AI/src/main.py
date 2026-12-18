@@ -74,6 +74,39 @@ except ImportError:
 
 logger = logging.getLogger("kanji_ai")
 
+
+class _QuietPollingAccessFilter(logging.Filter):
+    """Ẩn access log 200 OK lặp lại của GET /health và GET /extract-section/jobs/* để docker logs gọn sạch."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 5:
+            method, path, status = args[1], args[2], args[4]
+            if method == "GET" and status == 200 and isinstance(path, str):
+                if path == "/health" or path.startswith("/api/v1/ai/extract-section/jobs/"):
+                    return False
+            return True
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return True
+        is_ok_200 = msg.endswith('" 200') or '" 200 ' in msg
+        if is_ok_200 and (
+            '"GET /health ' in msg
+            or '"GET /api/v1/ai/extract-section/jobs/' in msg
+        ):
+            return False
+        return True
+
+
+def _install_quiet_access_log_filter() -> None:
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _QuietPollingAccessFilter) for f in access_logger.filters):
+        access_logger.addFilter(_QuietPollingAccessFilter())
+
+
+_install_quiet_access_log_filter()
+
 app = FastAPI(
     title="ElearningJP AI - Kanji Handwriting Recognition & Stroke Assessment API",
     description="Dịch vụ AI nhận dạng chữ viết tay tiếng Nhật (Kanji/Kana) và chấm điểm thứ tự nét vẽ KanjiVG",
@@ -229,6 +262,7 @@ def _save_listening_cache(cache_key: str, payload: dict) -> None:
 @app.on_event("startup")
 async def startup_event():
     """Khởi động và nạp trước mô hình AI & cơ sở dữ liệu KanjiVG vào bộ nhớ RAM."""
+    _install_quiet_access_log_filter()
     logger.info("Đang khởi động dịch vụ AI...")
     try:
         KanjiRecognitionService.get_instance()

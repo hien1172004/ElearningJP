@@ -551,14 +551,14 @@ class GeminiExamParser:
             # Tách 2 client theo đặc thù tải:
             # - Vision/Text (PDF batch, bảng đáp án, booklet): fail-fast 60s để không chờ 2 phút khi Google nghẽn 504
             #   nhưng vẫn đủ rộng cho batch đọc hiểu dài N1/N2 (16k token)
-            # - Audio (file nghe 30-50 phút, upload & generate): 150s
+            # - Audio (file nghe 30-60 phút N5-N1, upload & generate): 105s để fail-fast khi Google nghẽn 504
             self._client = genai.Client(
                 api_key=self.api_key,
                 http_options=genai_types.HttpOptions(timeout=60_000),
             )
             self._audio_client = genai.Client(
                 api_key=self.api_key,
-                http_options=genai_types.HttpOptions(timeout=150_000),
+                http_options=genai_types.HttpOptions(timeout=105_000),
             )
             self._genai = genai
         except ImportError:
@@ -920,6 +920,7 @@ class GeminiExamParser:
         config: Any = None,
         tier: str = "heavy",
         use_audio_client: bool = False,
+        max_total_seconds: Optional[float] = None,
     ) -> Any:
         """
         Thực hiện gọi Gemini API với phân tầng model (heavy vs light), chống thundering-herd lúc cold start
@@ -962,9 +963,13 @@ class GeminiExamParser:
                 with self._rate_lock:
                     still_needs_probe = _needs_canary_probe()
                 if still_needs_probe:
-                    return self._execute_generate_with_fallback(contents, config, tier_key, use_audio_client)
+                    return self._execute_generate_with_fallback(
+                        contents, config, tier_key, use_audio_client, max_total_seconds
+                    )
 
-        return self._execute_generate_with_fallback(contents, config, tier_key, use_audio_client)
+        return self._execute_generate_with_fallback(
+            contents, config, tier_key, use_audio_client, max_total_seconds
+        )
 
     def _execute_generate_with_fallback(
         self,
@@ -972,6 +977,7 @@ class GeminiExamParser:
         config: Any,
         tier_key: str,
         use_audio_client: bool,
+        max_total_seconds: Optional[float] = None,
     ) -> Any:
         import time
 
@@ -1017,7 +1023,16 @@ class GeminiExamParser:
         candidate_models = ordered or [primary_model]
 
         last_error = None
+        started_monotonic = time.monotonic()
         for idx_m, model in enumerate(candidate_models):
+            if idx_m > 0 and max_total_seconds is not None:
+                elapsed_total = time.monotonic() - started_monotonic
+                if elapsed_total >= max_total_seconds:
+                    logger.warning(
+                        f"⏱️ Đã vượt trần thời gian {max_total_seconds:.0f}s cho tier={tier_key} "
+                        f"({elapsed_total:.1f}s), dừng thử thêm model fallback để chuyển nhanh sang nhánh dự phòng."
+                    )
+                    break
             has_next_model = idx_m < len(candidate_models) - 1
             # Kiểm tra lại trạng thái dead/cooldown cập nhật bởi thread khác giữa chừng
             with self._rate_lock:
@@ -1597,6 +1612,7 @@ Trả về JSON duy nhất theo format schema mẫu:
         self,
         audio_file_path: str,
         jlpt_level: str = "N3",
+        max_total_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Parse file audio bài nghe JLPT thành JSON câu hỏi nghe chuẩn.
@@ -1663,6 +1679,7 @@ Trả về JSON duy nhất theo format schema mẫu:
                     response_mime_type="application/json",
                 ),
                 use_audio_client=True,
+                max_total_seconds=max_total_seconds,
             )
         except Exception as e:
             logger.error(f"  ❌ Lỗi gọi Gemini Audio: {e}")

@@ -240,8 +240,16 @@ class AudioProcessor:
         # BƯỚC 2: Trích xuất nội dung ngữ nghĩa bằng Gemini Audio API (nếu có)
         if self._gemini_available:
             try:
-                logger.info("✨ [Bước 2] Gửi audio sang Gemini Audio API để bóc tách câu hỏi, transcript và lời giải...")
-                gemini_questions = self._process_with_gemini(audio_file_path, jlpt_level)
+                # Khi Faster-Whisper đã tách sẵn câu hỏi, giới hạn trần 180s cho Bước 2 Gemini Audio
+                # để tránh kẹt 10-15 phút qua toàn bộ pool khi Google nghẽn 503/504 rồi chuyển nhanh sang WHISPER-REFINE.
+                audio_budget_sec = 180.0 if whisper_questions else 300.0
+                logger.info(
+                    f"✨ [Bước 2] Gửi audio sang Gemini Audio API để bóc tách câu hỏi, transcript và lời giải "
+                    f"(trần chờ {int(audio_budget_sec)}s)..."
+                )
+                gemini_questions = self._process_with_gemini(
+                    audio_file_path, jlpt_level, max_total_seconds=audio_budget_sec
+                )
                 logger.info(f"✅ Gemini Audio trích xuất được {len(gemini_questions)} câu hỏi")
             except Exception as e:
                 logger.error(f"❌ Gemini Audio gặp lỗi: {e}", exc_info=True)
@@ -326,6 +334,7 @@ class AudioProcessor:
         self,
         audio_file_path: str,
         jlpt_level: str = "N3",
+        max_total_seconds: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """Xử lý audio bằng Gemini Audio API."""
         try:
@@ -334,7 +343,7 @@ class AudioProcessor:
             from gemini_parser import get_gemini_parser
 
         parser = get_gemini_parser()
-        result = parser.parse_audio(audio_file_path, jlpt_level)
+        result = parser.parse_audio(audio_file_path, jlpt_level, max_total_seconds=max_total_seconds)
         return result.get("questions", [])
 
     def _refine_whisper_with_gemini_text(
