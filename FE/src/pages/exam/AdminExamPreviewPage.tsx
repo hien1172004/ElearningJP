@@ -148,6 +148,7 @@ export const AdminExamPreviewPage: React.FC = () => {
     }
   }, [])
   const [aiSectionError, setAiSectionError] = useState<string | null>(null)
+  const [aiExtractStage, setAiExtractStage] = useState<string | null>(null)
   const [aiAudioFile, setAiAudioFile] = useState<File | null>(null)
   const [aiPdfFiles, setAiPdfFiles] = useState<File[]>([])
   const [aiAnswerFile, setAiAnswerFile] = useState<File | null>(null)
@@ -615,10 +616,118 @@ export const AdminExamPreviewPage: React.FC = () => {
     }
     setAiSectionLoading(false)
     setAiSectionError(null)
+    setAiExtractStage(null)
     toast.info('Đã hủy phân tích AI')
   }
 
-  // Xử lý AI Section Extractor (Trích xuất cho riêng phần này)
+  const waitWithAbort = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'))
+        return
+      }
+      const timer = window.setTimeout(() => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      const onAbort = () => {
+        window.clearTimeout(timer)
+        reject(new DOMException('Aborted', 'AbortError'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+
+  const runAiExtractSectionJob = async (
+    sectionType: string,
+    jlptLevel: string,
+    formData: FormData,
+    signal: AbortSignal,
+    fallbackErrMsg: string,
+  ): Promise<any> => {
+    const query = `section_type=${encodeURIComponent(sectionType)}&jlpt_level=${encodeURIComponent(jlptLevel)}`
+    const startRes = await aiFetch(`/api/v1/ai/extract-section/jobs?${query}`, {
+      method: 'POST',
+      body: formData,
+      signal,
+    })
+
+    // Tương thích ngược nếu AI server cũ chưa có /jobs
+    if (startRes.status === 404) {
+      const legacyRes = await aiFetch(`/api/v1/ai/extract-section?${query}`, {
+        method: 'POST',
+        body: formData,
+        signal,
+      })
+      if (!legacyRes.ok) {
+        const errData = await legacyRes.json().catch(() => null)
+        throw new Error(errData?.detail || fallbackErrMsg)
+      }
+      return legacyRes.json()
+    }
+
+    if (!startRes.ok) {
+      const errData = await startRes.json().catch(() => null)
+      throw new Error(errData?.detail || fallbackErrMsg)
+    }
+
+    const started = await startRes.json()
+    const jobId = started?.job_id
+    if (!jobId) {
+      throw new Error(fallbackErrMsg)
+    }
+    if (started?.stage && !signal.aborted) {
+      setAiExtractStage(started.stage)
+    }
+
+    let consecutiveTransientErrors = 0
+    const maxPolls = 480 // tối đa ~20 phút cho audio dài N1
+    for (let i = 0; i < maxPolls; i++) {
+      await waitWithAbort(2500, signal)
+      let pollRes: Response
+      try {
+        pollRes = await aiFetch(`/api/v1/ai/extract-section/jobs/${encodeURIComponent(jobId)}`, {
+          method: 'GET',
+          signal,
+        })
+      } catch (netErr: any) {
+        if (netErr?.name === 'AbortError' || signal.aborted) throw netErr
+        consecutiveTransientErrors++
+        if (consecutiveTransientErrors >= 5) {
+          throw new Error('Mất kết nối tới máy chủ AI trong lúc theo dõi tiến trình trích xuất.')
+        }
+        continue
+      }
+
+      if (pollRes.status >= 500 || pollRes.status === 429) {
+        consecutiveTransientErrors++
+        if (consecutiveTransientErrors >= 5) {
+          throw new Error(fallbackErrMsg)
+        }
+        continue
+      }
+
+      consecutiveTransientErrors = 0
+      if (!pollRes.ok) {
+        const errData = await pollRes.json().catch(() => null)
+        throw new Error(errData?.detail || fallbackErrMsg)
+      }
+
+      const pollData = await pollRes.json()
+      if (pollData?.stage && !signal.aborted) {
+        setAiExtractStage(pollData.stage)
+      }
+      if (pollData?.status === 'completed') {
+        return pollData.result
+      }
+      if (pollData?.status === 'failed') {
+        throw new Error(pollData?.error || fallbackErrMsg)
+      }
+    }
+
+    throw new Error('Quá thời gian chờ trích xuất đề thi. Vui lòng thử lại.')
+  }
+
+  // Xử lý AI Section Extractor (Trích xuất cho riêng phần này — Async Job + Polling tránh timeout 100s)
   const handleRunAiSectionExtraction = async () => {
     if (!activeSection) return
     aiAbortControllerRef.current?.abort()
@@ -627,8 +736,10 @@ export const AdminExamPreviewPage: React.FC = () => {
 
     setAiSectionLoading(true)
     setAiSectionError(null)
+    setAiExtractStage(null)
 
     const isListening = activeSection.sessionType === 'LISTENING'
+    const jlptLevel = previewData?.jlptLevel || 'N5'
 
     try {
       if (isListening) {
@@ -650,16 +761,13 @@ export const AdminExamPreviewPage: React.FC = () => {
           formData.append('answer_file', aiAnswerFile)
         }
 
-        const res = await aiFetch(`/api/v1/ai/extract-section?section_type=LISTENING&jlpt_level=${previewData?.jlptLevel || 'N5'}`, {
-          method: 'POST',
-          body: formData,
-          signal: controller.signal,
-        })
-        if (!res.ok) {
-          const errData = await res.json().catch(() => null)
-          throw new Error(errData?.detail || 'AI không thể xử lý file audio/PDF đề nghe. Vui lòng kiểm tra lại.')
-        }
-        const result = await res.json()
+        const result = await runAiExtractSectionJob(
+          'LISTENING',
+          jlptLevel,
+          formData,
+          controller.signal,
+          'AI không thể xử lý file audio/PDF đề nghe. Vui lòng kiểm tra lại.',
+        )
         if (controller.signal.aborted) return
         const items = result.questions || []
         setAiExtractedQuestions(items)
@@ -685,16 +793,13 @@ export const AdminExamPreviewPage: React.FC = () => {
           : activeSection.sessionType === 'GRAMMAR_READING'
           ? 'GRAMMAR_READING'
           : 'VOCABULARY'
-        const res = await aiFetch(`/api/v1/ai/extract-section?section_type=${secType}&jlpt_level=${previewData?.jlptLevel || 'N5'}`, {
-          method: 'POST',
-          body: formData,
-          signal: controller.signal,
-        })
-        if (!res.ok) {
-          const errData = await res.json().catch(() => null)
-          throw new Error(errData?.detail || 'AI không thể trích xuất file PDF.')
-        }
-        const result = await res.json()
+        const result = await runAiExtractSectionJob(
+          secType,
+          jlptLevel,
+          formData,
+          controller.signal,
+          'AI không thể trích xuất file PDF.',
+        )
         if (controller.signal.aborted) return
         if (result.passage) {
           setAiExtractedPassage(result.passage)
@@ -710,6 +815,7 @@ export const AdminExamPreviewPage: React.FC = () => {
       if (aiAbortControllerRef.current === controller) {
         aiAbortControllerRef.current = null
         setAiSectionLoading(false)
+        setAiExtractStage(null)
       }
     }
   }
@@ -2516,7 +2622,7 @@ export const AdminExamPreviewPage: React.FC = () => {
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <div className="flex items-center gap-2 font-semibold text-indigo-800 min-w-0">
                             <div className="w-3.5 h-3.5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin shrink-0" />
-                            <span className="truncate">{stageLabel}</span>
+                            <span className="truncate">{aiExtractStage || stageLabel}</span>
                           </div>
                           <span className="font-mono font-bold text-indigo-700 shrink-0">
                             {mins}:{secs}
