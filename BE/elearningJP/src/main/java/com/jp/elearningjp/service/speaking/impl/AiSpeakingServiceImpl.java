@@ -158,9 +158,14 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
     @Override
     public void sendMessageStream(Long userId, Long sessionId, SendMessageRequest request, SseEmitter emitter) {
         TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+        String trimmedMessage = request.getMessage().trim();
 
-        // 1. Validate session & save user's message inside transaction
-        final AiMessage savedUserMessage = txTemplate.execute(status -> {
+        record PreparedStreamTurn(AiMessage savedUserMessage, LlmSpeakingPrompt prompt) {}
+
+        // 1. Validate session, save user's message, and build prompt inside one short transaction
+        // so LAZY associations (scenario/lesson/course) load safely even on async SSE worker threads
+        // without holding a DB connection during the Gemini HTTP call.
+        final PreparedStreamTurn prepared = txTemplate.execute(status -> {
             AiSession session = sessionRepository.findById(sessionId)
                     .filter(s -> !s.isDeleted())
                     .orElseThrow(() -> new AppException(ErrorCode.AI_SESSION_NOT_FOUND));
@@ -172,10 +177,20 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
             AiMessage userMsg = AiMessage.builder()
                     .session(session)
                     .role(AiMessageRole.USER)
-                    .textJa(request.getMessage().trim())
+                    .textJa(trimmedMessage)
                     .build();
-            return messageRepository.save(userMsg);
+            AiMessage saved = messageRepository.save(userMsg);
+
+            List<AiMessage> recentDesc = messageRepository.findRecentMessagesBySessionId(sessionId, 10);
+            List<AiMessage> recentHistory = new ArrayList<>(recentDesc);
+            Collections.reverse(recentHistory);
+
+            LlmSpeakingPrompt builtPrompt = promptBuilderService.buildPrompt(session, recentHistory, trimmedMessage);
+            return new PreparedStreamTurn(saved, builtPrompt);
         });
+
+        final AiMessage savedUserMessage = prepared.savedUserMessage();
+        final LlmSpeakingPrompt prompt = prepared.prompt();
 
         // Tự động dịch ngầm tin nhắn người dùng ở background (0ms khi bấm xem dịch)
         CompletableFuture.runAsync(() -> {
@@ -191,18 +206,7 @@ public class AiSpeakingServiceImpl implements AiSpeakingService {
             }
         });
 
-        // 2. Fetch session and recent history
-        AiSession session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new AppException(ErrorCode.AI_SESSION_NOT_FOUND));
-
-        List<AiMessage> recentDesc = messageRepository.findRecentMessagesBySessionId(sessionId, 10);
-        List<AiMessage> recentHistory = new ArrayList<>(recentDesc);
-        Collections.reverse(recentHistory);
-
-        // 3. Build prompt
-        LlmSpeakingPrompt prompt = promptBuilderService.buildPrompt(session, recentHistory, request.getMessage().trim());
-
-        // 4. Stream via LLM client
+        // 2. Stream via LLM client
         llmClient.streamResponse(
                 prompt,
                 chunk -> {

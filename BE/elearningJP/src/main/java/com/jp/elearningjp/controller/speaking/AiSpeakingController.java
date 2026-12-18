@@ -4,6 +4,8 @@ import com.jp.elearningjp.dto.request.speaking.CreateSessionRequest;
 import com.jp.elearningjp.dto.request.speaking.SendMessageRequest;
 import com.jp.elearningjp.dto.response.speaking.AiSessionResponse;
 import com.jp.elearningjp.dto.response.speaking.AiSpeakingResponse;
+import com.jp.elearningjp.dto.response.speaking.AiSpeakingStreamEvent;
+import com.jp.elearningjp.exception.AppException;
 import com.jp.elearningjp.service.redis.RateLimitService;
 import com.jp.elearningjp.service.speaking.AiSpeakingService;
 import com.jp.elearningjp.shared.constants.ApiPaths;
@@ -11,6 +13,7 @@ import com.jp.elearningjp.shared.response.ApiResponse;
 import com.jp.elearningjp.shared.util.CurrentUserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.annotation.PreDestroy;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +27,9 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.Duration;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @RestController
 @RequestMapping(ApiPaths.API_V1 + ApiPaths.AiSpeaking.BASE)
@@ -38,6 +44,18 @@ public class AiSpeakingController {
     private final RateLimitService rateLimitService;
 
     static final int MESSAGE_MAX_PER_USER_PER_MINUTE = 10;
+
+    private final AtomicInteger sseThreadCounter = new AtomicInteger(1);
+    private final ExecutorService sseExecutor = Executors.newFixedThreadPool(16, r -> {
+        Thread t = new Thread(r, "speaking-sse-" + sseThreadCounter.getAndIncrement());
+        t.setDaemon(true);
+        return t;
+    });
+
+    @PreDestroy
+    void shutdownSseExecutor() {
+        sseExecutor.shutdown();
+    }
 
     private Long resolveCurrentUserId() {
         return currentUserService.getCurrentUserId();
@@ -84,8 +102,29 @@ public class AiSpeakingController {
 
         emitter.onError(throwable -> log.warn("SSE emitter error for session {}: {}", id, throwable.getMessage()));
 
-        // Trừ token được thực hiện trực tiếp trong AiSpeakingServiceImpl.sendMessageStream sau khi lưu phản hồi AI thành công
-        aiSpeakingService.sendMessageStream(currentUserId, id, request, emitter);
+        // Chạy bất đồng bộ để trả SseEmitter ngay lập tức (không giữ Tomcat thread và đẩy chunk SSE theo thời gian thực).
+        // Trừ token vẫn được thực hiện trong AiSpeakingServiceImpl.sendMessageStream sau khi lưu phản hồi AI thành công.
+        sseExecutor.execute(() -> {
+            try {
+                aiSpeakingService.sendMessageStream(currentUserId, id, request, emitter);
+            } catch (Throwable t) {
+                log.error("Lỗi không mong muốn trong luồng SSE session {}: {}", id, t.getMessage(), t);
+                String safeMessage = (t instanceof AppException appEx && appEx.getMessage() != null && !appEx.getMessage().isBlank())
+                        ? appEx.getMessage()
+                        : "Không thể xử lý yêu cầu luyện nói. Vui lòng thử lại.";
+                try {
+                    emitter.send(SseEmitter.event().data(AiSpeakingStreamEvent.builder()
+                            .type(AiSpeakingStreamEvent.EventType.ERROR)
+                            .errorMessage(safeMessage)
+                            .build()));
+                } catch (Exception ignored) {
+                }
+                try {
+                    emitter.complete();
+                } catch (Exception ignored) {
+                }
+            }
+        });
         return emitter;
     }
 
