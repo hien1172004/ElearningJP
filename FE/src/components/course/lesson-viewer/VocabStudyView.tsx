@@ -157,7 +157,8 @@ const VocabStudyCard: React.FC<VocabStudyCardProps> = ({ item, lessonId }) => {
           <InfoRow label="Hán Việt" value={item.hanViet || '—'} />
           <InfoRow label="Loại từ" value={item.partOfSpeech || '—'} />
           {/* <InfoRow label="Nghĩa (EN)" value={item.meaningEn || '—'} /> */}
-          <InfoRow label="Ghi chú" value={item.note || '—'} />
+          {/* Ẩn Ghi chú khi trống (cả giao diện học lẫn popup xem trước của giáo viên) */}
+          {item.note?.trim() && <InfoRow label="Ghi chú" value={item.note} />}
 
         </div>
         <div className="bg-surface rounded-md border border-gray-200/80 shadow-xs p-5 space-y-3">
